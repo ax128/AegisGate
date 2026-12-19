@@ -13,6 +13,7 @@ from aegisgate.core.audit import write_audit
 from aegisgate.core.gateway_auth import _ui_session_token
 from aegisgate.core.gateway_keys import _ensure_gateway_key
 from aegisgate.util.masking import mask_for_log
+from aegisgate.util.safe_logging import safe_path_for_log
 
 EVENT_SCHEMA_VERSION = 1
 
@@ -70,7 +71,7 @@ def write_control_audit(
         "result": result,
         "old_etag": old_etag,
         "new_etag": new_etag,
-        "route": str(request.url.path) if request is not None else "",
+        "route": safe_path_for_log(request.url.path) if request is not None else "",
     }
     if legacy_event:
         payload["legacy_event"] = legacy_event

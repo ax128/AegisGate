@@ -22,11 +22,13 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "reload_settings",
         lambda: hot_reload.ReloadSettingsResult(True, {"settings": "ok"}),
     )
-    monkeypatch.setattr(gateway_ui_routes, "write_audit", lambda payload: None)
+    audits: list[dict] = []
+    monkeypatch.setattr(gateway_ui_routes, "write_audit", lambda payload: audits.append(payload))
     app = FastAPI()
     gateway_ui_routes.register_ui_routes(app)
     with TestClient(app) as test_client:
         test_client.env_path = env_path  # type: ignore[attr-defined]
+        test_client.audits = audits  # type: ignore[attr-defined]
         yield test_client
 
 
@@ -143,6 +145,8 @@ def test_config_payload_reports_source_and_compose_empty_override(
     item = next(entry for entry in payload["items"] if entry["field"] == "upstream_base_url")
     assert item["source"] == "process_env"
     assert item["blocked_by_environment"] is True
+    assert payload["env_path"] == str(client.env_path)
+    assert payload["config_dir"] == str(client.env_path.parent)
 
 
 def test_apply_success_reports_truth_table_fields(client: TestClient) -> None:
@@ -158,3 +162,19 @@ def test_apply_success_reports_truth_table_fields(client: TestClient) -> None:
     assert body["status"] == "applied"
     assert body["commit_state"] == "disk_and_runtime_committed"
     assert body["transaction_id"].startswith("ui-config-")
+    assert any(item.get("event") == "ui.config.update" for item in client.audits)
+    success = next(item for item in client.audits if item.get("event") == "ui.config.update")
+    assert success.get("control_request_id", "").startswith("ui-ctrl-")
+    assert "session_fingerprint" in success
+
+
+def test_failed_apply_is_audited(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AEGIS_LOG_LEVEL", "warning")
+    response = client.post(
+        "/__ui__/api/config", json={"values": {"log_level": "debug"}}
+    )
+    assert response.status_code == 409
+    failed = [item for item in client.audits if item.get("event") == "ui.config.update"]
+    assert failed
+    assert failed[-1]["result"] == "source_conflict"
+    assert failed[-1]["control_request_id"].startswith("ui-ctrl-")
