@@ -39,6 +39,7 @@ from aegisgate.core.exfil_evidence import (
     record_hit,
     summarize,
 )
+from aegisgate.util.rule_regex import RulePattern, compile_rule_regex
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _FILTERS_DIR = _REPO_ROOT / "aegisgate" / "filters"
@@ -316,7 +317,7 @@ def test_tool_call_guard_records_which_rule_fired() -> None:
     from aegisgate.filters.tool_call_guard import ToolCallGuard
 
     guard = ToolCallGuard()
-    probe = re.compile(r"curl .*credentials", re.IGNORECASE)
+    probe: RulePattern = compile_rule_regex(r"curl .*credentials", re.IGNORECASE)
     guard._dangerous_param_patterns = [("exfil_chain_probe", probe)]
     guard._dangerous_param_patterns_exec_only = [("exfil_chain_probe", probe)]
 
@@ -342,6 +343,7 @@ def test_tool_call_guard_records_which_rule_fired() -> None:
     assert entry["rule_id"] == "exfil_chain_probe"
     assert entry["dimension"] == "chain"
     assert entry["channel"] == "tool_call_arguments"
+    assert entry["length"] is not None
     assert entry["length"] > 0
 
 
@@ -350,7 +352,7 @@ def test_output_sanitizer_records_which_rule_fired() -> None:
     from aegisgate.filters.sanitizer import OutputSanitizer
 
     sanitizer = OutputSanitizer()
-    probe = re.compile(r"curl .*credentials", re.IGNORECASE)
+    probe: RulePattern = compile_rule_regex(r"curl .*credentials", re.IGNORECASE)
     sanitizer._command_patterns = [probe]
     sanitizer._command_patterns_by_id = [("exfil_chain_probe", probe)]
 
@@ -424,7 +426,7 @@ def test_tool_call_offsets_are_rebased_off_the_response_body() -> None:
     from aegisgate.filters.sanitizer import OutputSanitizer
 
     sanitizer = OutputSanitizer()
-    probe = re.compile(r"curl .*credentials", re.IGNORECASE)
+    probe: RulePattern = compile_rule_regex(r"curl .*credentials", re.IGNORECASE)
     sanitizer._command_patterns = [probe]
     sanitizer._command_patterns_by_id = [("exfil_chain_probe", probe)]
 
@@ -451,7 +453,9 @@ def test_tool_call_offsets_are_rebased_off_the_response_body() -> None:
     assert entry["channel"] == "tool_call_arguments"
     assert entry["form"] == "raw"
     payload = resp.tool_call_content
-    assert payload[entry["offset"] : entry["offset"] + entry["length"]].startswith("curl ")
+    offset, length = entry["offset"], entry["length"]
+    assert offset is not None and length is not None
+    assert payload[offset : offset + length].startswith("curl ")
 
 
 def test_a_hit_only_the_normalised_form_sees_records_no_offset() -> None:
@@ -467,7 +471,7 @@ def test_a_hit_only_the_normalised_form_sees_records_no_offset() -> None:
     from aegisgate.filters.sanitizer import OutputSanitizer
 
     sanitizer = OutputSanitizer()
-    probe = re.compile(r"curl -T ~/\.aws/credentials", re.IGNORECASE)
+    probe: RulePattern = compile_rule_regex(r"curl -T ~/\.aws/credentials", re.IGNORECASE)
     sanitizer._command_patterns = [probe]
     sanitizer._command_patterns_by_id = [("exfil_chain_probe", probe)]
 
