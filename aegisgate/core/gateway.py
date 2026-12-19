@@ -425,13 +425,15 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
 
     whitelist = (settings.upstream_whitelist_url_list or "").strip()
     if whitelist:
+        whitelist_count = sum(1 for entry in whitelist.split(",") if entry.strip())
         logger.warning(
-            "SECURITY WARNING: AEGIS_UPSTREAM_WHITELIST_URL_LIST is set (%s). "
-            "Matching upstreams receive the unredacted original request body and "
-            "skip both request and response filter pipelines, including PII "
-            "redaction. Use only for fully trusted upstreams. Public clients are "
-            "denied this bypass unless AEGIS_ALLOW_PUBLIC_UPSTREAM_WHITELIST=true.",
-            whitelist,
+            "SECURITY WARNING: AEGIS_UPSTREAM_WHITELIST_URL_LIST is set "
+            "(entries=%d). Matching upstreams receive the unredacted original request body "
+            "and skip both request and response filter pipelines, "
+            "including PII redaction. Use only for fully trusted upstreams. "
+            "Public clients are denied this bypass unless "
+            "AEGIS_ALLOW_PUBLIC_UPSTREAM_WHITELIST=true.",
+            whitelist_count,
         )
 
     if (settings.upstream_base_url or "").strip() and not (
@@ -1354,32 +1356,47 @@ async def security_boundary_middleware(request: Request, call_next):
                     _blocked_response(status_code=413, reason="request_body_too_large")
                 )
 
-        # Read every method through the same bounded path. GET/DELETE and even
-        # HEAD/OPTIONS may legally carry a body; leaving them to request.body()
-        # would reintroduce an unbounded v2 path.
-        cached_body, request_size, exceeded = await _read_request_body_limited(
-            request,
-            max_bytes=effective_max_body_bytes,
+        # A host-forward passthrough with a valid Content-Length and HMAC
+        # disabled can remain a true streaming upload. Reading it here would
+        # cache large multipart/download bodies in Starlette before
+        # forward_routes can relay them. forward_routes wraps the untouched
+        # request stream in the same byte cap and records the actual size.
+        stream_forward_body = (
+            is_forward_request
+            and request.scope.get("aegis_forward_path") is not None
+            and not settings.enable_request_hmac_auth
+            and bool(content_length_header)
         )
-        declared_size = 0
-        if content_length_header:
-            # The header was parsed and validated above. Retain it for the
-            # boundary record when a synthetic/empty ASGI stream supplies no
-            # chunks; actual enforcement still comes from the bounded reader.
-            declared_size = int(content_length_header)
-        boundary["request_body_size"] = max(request_size, declared_size)
-        if exceeded:
-            boundary["rejected_reason"] = "request_body_too_large"
-            logger.warning(
-                "boundary reject oversize request actual_size=%s max=%s method=%s path=%s",
-                request_size,
-                effective_max_body_bytes,
-                method,
-                request.url.path,
+        if stream_forward_body:
+            boundary["request_body_size"] = int(content_length_header)
+        else:
+            # Read every other method through the same bounded path. GET/DELETE
+            # and even HEAD/OPTIONS may legally carry a body; leaving them to
+            # request.body() would reintroduce an unbounded v2 path.
+            cached_body, request_size, exceeded = await _read_request_body_limited(
+                request,
+                max_bytes=effective_max_body_bytes,
             )
-            return finish(
-                _blocked_response(status_code=413, reason="request_body_too_large")
-            )
+            declared_size = 0
+            if content_length_header:
+                # The header was parsed and validated above. Retain it for the
+                # boundary record when a synthetic/empty ASGI stream supplies no
+                # chunks; actual enforcement still comes from the bounded
+                # reader.
+                declared_size = int(content_length_header)
+            boundary["request_body_size"] = max(request_size, declared_size)
+            if exceeded:
+                boundary["rejected_reason"] = "request_body_too_large"
+                logger.warning(
+                    "boundary reject oversize request actual_size=%s max=%s method=%s path=%s",
+                    request_size,
+                    effective_max_body_bytes,
+                    method,
+                    request.url.path,
+                )
+                return finish(
+                    _blocked_response(status_code=413, reason="request_body_too_large")
+                )
 
         if settings.enable_request_hmac_auth:
             secret = settings.request_hmac_secret

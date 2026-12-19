@@ -3,8 +3,10 @@ name: CI
 on:
   push:
     branches: [main]
+  # Run on stacked PRs as well as PRs targeting main. A stacked branch is still
+  # part of the merge path, so restricting this event to main leaves it without
+  # the required quality gates until the stack is rebased.
   pull_request:
-    branches: [main]
 
 permissions:
   contents: read

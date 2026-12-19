@@ -2,18 +2,94 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from fastapi.responses import JSONResponse
 from starlette.requests import Request
 
 from aegisgate.adapters.v2_proxy import router as v2_router
 from aegisgate.config.security_rules import merged_builtin_rule_section
 from aegisgate.config.settings import settings
-from aegisgate.core import hot_reload
+from aegisgate.core import forward_routes, gateway, hot_reload
 from aegisgate.storage.redis_store import RedisKVStore
 from aegisgate.util.masking import redact_payload_for_log, safe_url_for_log
 from aegisgate.util.request_body import read_request_body_limited
+
+
+async def _allow_next(_request: Request) -> JSONResponse:
+    return JSONResponse(status_code=200, content={"ok": True})
+
+
+@pytest.mark.asyncio
+async def test_forward_boundary_leaves_known_length_body_streaming(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gateway.settings, "enable_request_hmac_auth", False)
+    chunks = [b"123", b"456"]
+    receives = 0
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/__fwd__/upload",
+        "raw_path": b"/__fwd__/upload",
+        "headers": [
+            (b"content-type", b"application/octet-stream"),
+            (b"content-length", b"6"),
+        ],
+        "query_string": b"",
+        "client": ("127.0.0.1", 1),
+        "server": ("localhost", 80),
+        "scheme": "http",
+        "aegis_forward_rule": SimpleNamespace(
+            host="api.example.test", filters_mode="baseline"
+        ),
+        "aegis_forward_path": "/upload",
+    }
+
+    async def receive() -> dict[str, object]:
+        nonlocal receives
+        receives += 1
+        chunk = chunks.pop(0) if chunks else b""
+        return {"type": "http.request", "body": chunk, "more_body": bool(chunks)}
+
+    request = Request(scope, receive)
+    response = await gateway.security_boundary_middleware(request, _allow_next)
+
+    assert response.status_code == 200
+    assert receives == 0
+    assert request.state.security_boundary["request_body_size"] == 6
+    assert not hasattr(request, "_body")
+
+
+@pytest.mark.asyncio
+async def test_forward_stream_rejects_actual_body_over_cap() -> None:
+    chunks = [b"123", b"456"]
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/__fwd__/upload",
+        "headers": [(b"content-length", b"3")],
+        "query_string": b"",
+        "client": ("127.0.0.1", 1),
+        "server": ("localhost", 80),
+        "scheme": "http",
+    }
+
+    async def receive() -> dict[str, object]:
+        chunk = chunks.pop(0) if chunks else b""
+        return {"type": "http.request", "body": chunk, "more_body": bool(chunks)}
+
+    request = Request(scope, receive)
+    request.state.security_boundary = {"max_request_body_bytes": 3}
+    content, headers, rejected = await forward_routes._request_content(request)
+    assert rejected is None
+    assert headers["Content-Length"] == "3"
+
+    with pytest.raises(forward_routes._RequestBodyTooLarge):
+        async for _chunk in content:
+            pass
 
 
 @pytest.mark.asyncio

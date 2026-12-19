@@ -800,8 +800,8 @@ async def _build_passthrough_stream_response(
             else:
                 yield _stream_error_sse_chunk(detail, code=reason)
                 yield _stream_done_sse_chunk()
-        except Exception as exc:  # pragma: no cover - fail-safe
-            detail = f"gateway_internal_error: {exc}"
+        except Exception:  # pragma: no cover - fail-safe
+            detail = "gateway_internal_error"
             ctx.response_disposition = "block"
             ctx.disposition_reasons.append("gateway_internal_error")
             ctx.enforcement_actions.append("upstream:gateway_internal_error")
@@ -3919,8 +3919,8 @@ async def _execute_chat_stream_once(
             )
             yield _stream_error_sse_chunk(detail, code=reason)
             yield _stream_done_sse_chunk()
-        except Exception as exc:  # pragma: no cover - fail-safe
-            detail = f"gateway_internal_error: {exc}"
+        except Exception:  # pragma: no cover - fail-safe
+            detail = "gateway_internal_error"
             ctx.response_disposition = "block"
             ctx.disposition_reasons.append("gateway_internal_error")
             ctx.enforcement_actions.append("upstream:gateway_internal_error")
@@ -4544,8 +4544,8 @@ async def _execute_responses_stream_once(
             )
             yield _stream_error_sse_chunk(detail, code=reason)
             yield _stream_done_sse_chunk()
-        except Exception as exc:  # pragma: no cover - fail-safe
-            detail = f"gateway_internal_error: {exc}"
+        except Exception:  # pragma: no cover - fail-safe
+            detail = "gateway_internal_error"
             ctx.response_disposition = "block"
             ctx.disposition_reasons.append("gateway_internal_error")
             ctx.enforcement_actions.append("upstream:gateway_internal_error")
@@ -4806,13 +4806,15 @@ async def _execute_chat_once(
                 connect_urls=connect_urls,
                 host_header=host_header,
             )
-        except RuntimeError as exc:
-            logger.error("upstream unreachable request_id=%s error=%s", ctx.request_id, exc)
+        except RuntimeError:
+            logger.error(
+                "upstream unreachable request_id=%s", ctx.request_id
+            )
             return execution_common.Finish(
                 _error_response(
                     status_code=502,
                     reason="upstream_unreachable",
-                    detail=str(exc),
+                    detail="upstream_unreachable",
                     ctx=ctx,
                     boundary=boundary,
                 )
@@ -5884,8 +5886,8 @@ async def _execute_messages_stream_once(
                 detail,
             )
             yield _stream_messages_error_sse_chunk(detail, code=reason)
-        except Exception as exc:  # pragma: no cover - fail-safe
-            detail = f"gateway_internal_error: {exc}"
+        except Exception:  # pragma: no cover - fail-safe
+            detail = "gateway_internal_error"
             ctx.response_disposition = "block"
             ctx.disposition_reasons.append("gateway_internal_error")
             ctx.enforcement_actions.append("upstream:gateway_internal_error")
@@ -6282,8 +6284,8 @@ async def _execute_generic_stream_once(
                 )
                 yield _stream_error_sse_chunk(detail, code=reason)
                 yield _stream_done_sse_chunk()
-            except Exception as exc:  # pragma: no cover - fail-safe
-                detail = f"gateway_internal_error: {exc}"
+            except Exception:  # pragma: no cover - fail-safe
+                detail = "gateway_internal_error"
                 ctx.response_disposition = "block"
                 ctx.disposition_reasons.append("gateway_internal_error")
                 ctx.enforcement_actions.append("upstream:gateway_internal_error")
@@ -6550,8 +6552,8 @@ async def _execute_generic_stream_once(
             )
             yield _stream_error_sse_chunk(detail, code=reason)
             yield _stream_done_sse_chunk()
-        except Exception as exc:  # pragma: no cover - fail-safe
-            detail = f"gateway_internal_error: {exc}"
+        except Exception:  # pragma: no cover - fail-safe
+            detail = "gateway_internal_error"
             ctx.response_disposition = "block"
             ctx.disposition_reasons.append("gateway_internal_error")
             ctx.enforcement_actions.append("upstream:gateway_internal_error")
@@ -6968,12 +6970,12 @@ async def _execute_multipart_once(
         )
         upstream_url = _build_upstream_url(request_path, upstream_base)
         connect_urls = _build_connect_urls_for_path(request_path, connect_bases)
-    except ValueError as exc:
-        logger.warning("invalid upstream base request_id=%s error=%s", request_id, exc)
+    except ValueError:
+        logger.warning("invalid upstream base request_id=%s", request_id)
         return _error_response(
             status_code=400,
             reason="invalid_upstream_base",
-            detail=str(exc),
+            detail="invalid_upstream_base",
             ctx=ctx,
             boundary=boundary,
         )

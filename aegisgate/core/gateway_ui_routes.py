@@ -248,12 +248,15 @@ async def _probe_upstream(upstream_base: str) -> dict[str, object]:
             "elapsed_ms": elapsed_ms(),
         }
     except httpx.HTTPError as exc:
-        # Covers DNS failure, refused connections and TLS errors alike; the
-        # message is the operator's own target, not third-party data.
+        # Do not echo exception text: HTTPX may include the full target URL,
+        # including credentials supplied by an older configuration.
+        logger.warning(
+            "ui upstream probe failed error_type=%s", type(exc).__name__
+        )
         return {
             "reachable": False,
             "reason": "connect_error",
-            "detail": str(exc)[:200] or exc.__class__.__name__,
+            "detail": "connection refused or unreachable",
             "elapsed_ms": elapsed_ms(),
         }
     except Exception as exc:
@@ -266,7 +269,7 @@ async def _probe_upstream(upstream_base: str) -> dict[str, object]:
         return {
             "reachable": False,
             "reason": "invalid_host",
-            "detail": f"无法解析该地址：{str(exc)[:160] or exc.__class__.__name__}",
+            "detail": "无法解析该地址",
             "elapsed_ms": elapsed_ms(),
         }
     return {
@@ -405,7 +408,7 @@ def _forward_write_error(exc: Exception) -> JSONResponse | None:
     if isinstance(exc, gw_forwards.ForwardHostExists):
         return JSONResponse(
             status_code=409,
-            content={"error": "forward_host_exists", "detail": f"网关域名已存在：{exc}"},
+            content={"error": "forward_host_exists", "detail": "网关域名已存在"},
         )
     if isinstance(exc, gw_forwards.ForwardNotFound):
         return JSONResponse(status_code=404, content={"error": "forward_not_found"})
@@ -535,8 +538,14 @@ def register_ui_routes(app: FastAPI) -> None:
                 continue
             try:
                 coerced = _coerce_config_value(meta, raw_value)
-            except ValueError as exc:
-                return JSONResponse(status_code=400, content={"error": "invalid_field_value", "detail": str(exc)})
+            except ValueError:
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "error": "invalid_field_value",
+                        "detail": f"invalid value for {field_name}",
+                    },
+                )
             env_updates[str(meta["env"])] = _serialize_env_value(str(meta["type"]), coerced)
             updated_fields[str(field_name)] = coerced
         if not env_updates:
@@ -546,8 +555,11 @@ def register_ui_routes(app: FastAPI) -> None:
             )
         try:
             _write_env_updates(env_updates)
-        except RuntimeError as exc:
-            return JSONResponse(status_code=500, content={"error": "env_write_failed", "detail": str(exc)})
+        except RuntimeError:
+            return JSONResponse(
+                status_code=500,
+                content={"error": "env_write_failed", "detail": "无法写入配置"},
+            )
         from aegisgate.core.hot_reload import reload_settings
         reload_settings()
         # Fields pinned by hot_reload._IMMUTABLE_FIELDS were written to .env but
@@ -651,8 +663,11 @@ def register_ui_routes(app: FastAPI) -> None:
         whitelist = normalize_whitelist_keys(raw_whitelist) if raw_whitelist is not None else []
         try:
             token, already = gw_tokens_register(upstream_base, whitelist_key=whitelist)
-        except ValueError as exc:
-            return JSONResponse(status_code=400, content={"error": "invalid_params", "detail": str(exc)})
+        except ValueError:
+            return JSONResponse(
+                status_code=400,
+                content={"error": "invalid_params", "detail": "参数无效"},
+            )
         except OSError as exc:
             logger.warning(
                 "ui token register persistence failed error_type=%s", type(exc).__name__
@@ -700,8 +715,11 @@ def register_ui_routes(app: FastAPI) -> None:
                 new_token=new_token_val if new_token_val != token else None,
                 **kwargs,
             )
-        except ValueError as exc:
-            return JSONResponse(status_code=400, content={"error": "invalid_params", "detail": str(exc)})
+        except ValueError:
+            return JSONResponse(
+                status_code=400,
+                content={"error": "invalid_params", "detail": "参数无效"},
+            )
         except OSError as exc:
             logger.warning(
                 "ui token update persistence failed token=%s error_type=%s",
@@ -1174,10 +1192,10 @@ def register_ui_routes(app: FastAPI) -> None:
     def _invalid_regex_response(regex: str) -> JSONResponse | None:
         try:
             re.compile(regex)
-        except re.error as exc:
+        except re.error:
             return JSONResponse(
                 status_code=400,
-                content={"error": "invalid_regex", "detail": str(exc)},
+                content={"error": "invalid_regex", "detail": "正则表达式无效"},
             )
         return None
 
@@ -1503,8 +1521,11 @@ def register_ui_routes(app: FastAPI) -> None:
             return JSONResponse(status_code=400, content={"error": "invalid_json"})
         try:
             regex, samples = normalize_probe_input(body.get("regex"), body.get("samples"))
-        except ProbeInputError as exc:
-            return JSONResponse(status_code=400, content={"error": "invalid_probe_input", "detail": str(exc)})
+        except ProbeInputError:
+            return JSONResponse(
+                status_code=400,
+                content={"error": "invalid_probe_input", "detail": "正则测试输入无效"},
+            )
 
         samples = [*samples, *keyword_dense_samples(regex)]
         outcome = await asyncio.to_thread(probe, regex, samples)
@@ -1761,8 +1782,11 @@ def register_ui_routes(app: FastAPI) -> None:
         values.append(value)
         try:
             save_redact_values(values)
-        except ValueError as exc:
-            return JSONResponse(status_code=400, content={"error": "validation_error", "detail": str(exc)})
+        except ValueError:
+            return JSONResponse(
+                status_code=400,
+                content={"error": "validation_error", "detail": "值未通过校验"},
+            )
         return with_etag(
             JSONResponse(content={"ok": True, "count": len(values)}), _redact_values_etag()
         )
@@ -1844,8 +1868,11 @@ def register_ui_routes(app: FastAPI) -> None:
             return JSONResponse(status_code=400, content={"error": "content_must_be_string"})
         try:
             yaml.safe_load(content)
-        except yaml.YAMLError as exc:
-            return JSONResponse(status_code=400, content={"error": "invalid_yaml", "detail": str(exc)})
+        except yaml.YAMLError:
+            return JSONResponse(
+                status_code=400,
+                content={"error": "invalid_yaml", "detail": "YAML 格式无效"},
+            )
         path = _compose_file_path(filename)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)

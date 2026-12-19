@@ -59,10 +59,11 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=ref,event=tag
-            type=raw,value=latest
+            type=raw,value=${{ github.sha }}
 
-      - name: Build and publish image
+      # Publish only an immutable candidate first. The version and latest tags
+      # are promoted below, after the exact candidate has passed the scan.
+      - name: Build and publish immutable candidate
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -74,15 +75,29 @@ jobs:
           provenance: true
           sbom: true
 
-      - name: Scan published image
+      - name: Scan candidate image
         uses: aquasecurity/trivy-action@0.28.0
         with:
-          image-ref: ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+          image-ref: ghcr.io/${{ github.repository }}:${{ github.sha }}
           format: table
           exit-code: "1"
           ignore-unfixed: true
           vuln-type: os,library
           severity: CRITICAL,HIGH
+
+      - name: Promote scanned image to release tags
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+          CANDIDATE_TAG: ${{ github.sha }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create \
+            --tag "${IMAGE}:${RELEASE_TAG}" \
+            "${IMAGE}:${CANDIDATE_TAG}"
+          docker buildx imagetools create \
+            --tag "${IMAGE}:latest" \
+            "${IMAGE}:${CANDIDATE_TAG}"
 
       - name: Create GitHub release
         env:

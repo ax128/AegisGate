@@ -92,8 +92,8 @@ def build_bypass_stream_response(
             ctx.enforcement_actions.append(f"upstream:{reason}")
             for chunk in runtime_error_chunks(detail, reason):
                 yield chunk
-        except Exception as exc:  # pragma: no cover - fail-safe
-            detail = f"gateway_internal_error: {exc}"
+        except Exception:  # pragma: no cover - fail-safe
+            detail = "gateway_internal_error"
             ctx.response_disposition = "block"
             ctx.disposition_reasons.append("gateway_internal_error")
             ctx.enforcement_actions.append("upstream:gateway_internal_error")
