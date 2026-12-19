@@ -203,6 +203,8 @@
                 <div class="stat-card-value"><a class="stat-card-link stat-card-url" href="#general" id="upstream-text" data-config-field="upstream_base_url">—</a></div>
               </div>
             </div>
+            <p id="overview-runtime" class="config-legend" hidden></p>
+            <ul id="overview-alerts" class="config-legend" hidden></ul>
 
             <!-- Getting started: the path from "logged in" to "first forwarded
                  request", which used to live only in the docs. -->
@@ -252,6 +254,7 @@
               </div>
             </div>
 
+            <p id="stats-window-note" class="config-legend" hidden></p>
             <div class="rules-tabs u-gap-top" role="tablist" aria-label="统计视图">
               <button class="rules-tab active" role="tab" aria-selected="true" data-stats-view="hourly">按小时</button>
               <button class="rules-tab" role="tab" aria-selected="false" data-stats-view="daily">按天</button>
@@ -345,7 +348,7 @@
                 <span>全文关键词</span>
                 <input type="search" id="audit-q" placeholder="在原始记录中搜索…">
               </label>
-              <p class="audit-dim">时间按 UTC 解释。快捷范围：
+              <p class="audit-dim">时间按 UTC 解释，输入框中的时间也按 UTC 提交。快捷范围：
                 <button type="button" class="btn-sm-ghost" data-audit-range="1h">1 小时</button>
                 <button type="button" class="btn-sm-ghost" data-audit-range="24h">24 小时</button>
               </p>
@@ -359,6 +362,8 @@
               <button id="audit-export-jsonl" class="btn-sm-ghost" type="button">导出 JSONL</button>
               <button id="audit-export-csv" class="btn-sm-ghost" type="button">导出 CSV</button>
             </div>
+            <p id="audit-facets" class="audit-dim">尚未加载 facets。</p>
+            <div id="audit-timeline" class="audit-dim">填写 request_id 后可查看 timeline。</div>
 
             <div class="token-table-wrap">
               <table class="token-table" id="audit-table">
@@ -394,7 +399,17 @@
           </section>
 
           <!-- Config panels (generated from /__ui__/api/config) -->
+          <p id="config-dir-note" class="config-legend" hidden></p>
           <div id="config-panels"></div>
+          <section id="config-history" class="panel">
+            <div class="panel-head">
+              <div class="panel-head-info">
+                <h2>配置历史</h2>
+                <p class="panel-desc">只显示字段名、来源和状态。回滚会重新校验来源冲突和启动项，失败时保留当前配置。</p>
+              </div>
+            </div>
+            <div id="config-history-list" class="config-legend">尚未加载。</div>
+          </section>
 
           <!-- Security Rules -->
           <!-- Request-side redaction: read-only in this release -->

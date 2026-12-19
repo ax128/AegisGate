@@ -233,9 +233,28 @@ function createInputField(item, card) {
   }
   // Numbers stay strings here; the server coerces and range-checks them.
   const read = () => input.value;
-  input.addEventListener("input", () => updateFieldValue(item.field, read(), card));
+  input.addEventListener("input", () => {
+    delete card.dataset.clearUrl;
+    updateFieldValue(item.field, read(), card);
+  });
   input.addEventListener("change", () => updateFieldValue(item.field, read(), card));
-  return input;
+  if (!(item.value_masked && item.has_value && !item.blocked_by_environment)) {
+    return input;
+  }
+  const wrap = document.createElement("div");
+  wrap.className = "field-input-row";
+  wrap.appendChild(input);
+  const clearBtn = document.createElement("button");
+  clearBtn.type = "button";
+  clearBtn.className = "btn-sm-ghost";
+  clearBtn.textContent = "清除";
+  clearBtn.addEventListener("click", () => {
+    card.dataset.clearUrl = "1";
+    input.value = "";
+    markDirty(item.field, card);
+  });
+  wrap.appendChild(clearBtn);
+  return wrap;
 }
 
 function buildFieldCard(item) {
@@ -434,6 +453,18 @@ function renderConfig(payload) {
 
   const navHost = document.getElementById("config-nav");
   const panelHost = document.getElementById("config-panels");
+  const dirNote = document.getElementById("config-dir-note");
+  if (dirNote) {
+    const envPath = Array.isArray(payload) ? "" : String(payload.env_path || "");
+    const configDir = Array.isArray(payload) ? "" : String(payload.config_dir || "");
+    if (envPath || configDir) {
+      dirNote.hidden = false;
+      dirNote.textContent = `当前配置目录 ${configDir || "—"}，读写 ${envPath || "—"}。AEGIS_CONFIG_DIR 未设置时使用 <cwd>/config。`;
+    } else {
+      dirNote.hidden = true;
+      dirNote.textContent = "";
+    }
+  }
   if (!panelHost) return;
   // Every save rebuilt all eight panels, which silently threw away whatever the
   // user had typed into the search boxes and jumped the page back up.
@@ -524,6 +555,11 @@ function collectSectionValues(section) {
   configState.filter((item) => item.section === section).forEach((item) => {
     if (!dirtyFields.has(item.field) || item.blocked_by_environment) return;
     if (item.sensitive || item.value_masked) {
+      const card = document.getElementById(`card-${item.field}`);
+      if (card && card.dataset.clearUrl === "1") {
+        values[item.field] = { clear: true };
+        return;
+      }
       const input = document.getElementById(fieldId(item));
       const typed = input ? input.value.trim() : "";
       if (typed) values[item.field] = typed;
@@ -545,7 +581,12 @@ async function saveSection(section, statusId) {
       return;
     }
     const preview = Object.entries(values)
-      .map(([field, value]) => `${field}=${String(value)}`)
+      .map(([field, value]) => {
+        const item = findField(field) || {};
+        if (value && typeof value === "object" && value.clear) return `${field}=清除`;
+        if (item.sensitive || item.value_masked) return `${field}=已更新`;
+        return `${field}=${String(value)}`;
+      })
       .join("；");
     const confirmed = await AegisUI.confirm({
       title: "确认保存变更",
@@ -590,6 +631,13 @@ async function saveSection(section, statusId) {
     // and reset the docs panel to its first document mid-read.
     await refreshOverview();
   } catch (error) {
+    const degraded = error.payload && error.payload.status === "degraded";
+    if (degraded) {
+      const txn = error.payload.transaction_id || "";
+      setStatus(statusId, `配置事务降级，请记录 ${txn}`, true);
+      AegisUI.toast(`配置未能确认恢复，transaction_id=${txn}`, "warn", { timeout: 10000 });
+      return;
+    }
     if (error.code === "source_conflict") {
       setStatus(statusId, "部分字段被进程环境覆盖，本次未写入", true);
       AegisUI.toast(describeWriteError(error, "保存失败"), "warn", { timeout: 8000 });

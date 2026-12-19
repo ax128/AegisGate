@@ -101,6 +101,8 @@ def test_stage0_console_smoke_login_save_conflict_mask_restart_logout(
     )
     assert "sekrit" not in str(upstream)
     assert upstream.get("value_masked") is True
+    assert config.json()["env_path"] == str(client.env_path)
+    assert config.json()["config_dir"] == str(client.env_path.parent)
 
     saved = client.post(
         "/__ui__/api/config",
@@ -131,10 +133,27 @@ def test_stage0_console_smoke_login_save_conflict_mask_restart_logout(
     assert conflict.json()["status"] == "source_conflict"
     assert "AEGIS_PORT=18081" not in client.env_path.read_text(encoding="utf-8")
 
+    keep = client.post(
+        "/__ui__/api/config",
+        json={"values": {"upstream_base_url": ""}},
+        headers={**headers, "If-Match": fresh.headers["etag"]},
+    )
+    assert keep.status_code == 200, keep.text
+    assert "api_key=sekrit" in client.env_path.read_text(encoding="utf-8")
+
+    cleared = client.post(
+        "/__ui__/api/config",
+        json={"values": {"upstream_base_url": {"clear": True}}},
+        headers={**headers, "If-Match": keep.headers["etag"]},
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert "api_key=sekrit" not in client.env_path.read_text(encoding="utf-8")
+
+    after_clear = client.get("/__ui__/api/config", headers={"user-agent": _USER_AGENT})
     restart = client.post(
         "/__ui__/api/config",
         json={"values": {"security_level": "high"}},
-        headers={**headers, "If-Match": fresh.headers["etag"]},
+        headers={**headers, "If-Match": after_clear.headers["etag"]},
     )
     assert restart.status_code == 200, restart.text
     assert "security_level" in restart.json()["restart_required"]
@@ -156,6 +175,10 @@ def test_stage0_frontend_hooks_cover_smoke_path() -> None:
         "blocked_by_environment",
         "/__ui__/api/config",
         "x-aegis-ui-csrf",
+        "config-dir-note",
+        "clearUrl",
+        "transaction_id",
+        "degraded",
     )
     missing = [item for item in required if item not in source]
     assert missing == [], missing
