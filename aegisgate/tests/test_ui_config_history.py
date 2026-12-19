@@ -65,6 +65,32 @@ def test_rollback_restores_previous_bytes(client: TestClient) -> None:
     )
     assert rolled.status_code == 200, rolled.text
     assert "AEGIS_LOG_LEVEL=debug" in client.env_path.read_text(encoding="utf-8")
+    assert rolled.json()["status"] == "applied"
+
+
+def test_history_key_persists_under_config_dir(client: TestClient, tmp_path: Path) -> None:
+    client.post("/__ui__/api/config", json={"values": {"log_level": "debug"}})
+    key_path = tmp_path / ".ui_keys" / "config_history.key"
+    assert key_path.is_file()
+    assert oct(key_path.stat().st_mode & 0o777) == "0o600"
+    history = client.get("/__ui__/api/config/history")
+    assert "config_history.key" not in history.text
+
+
+def test_rollback_restart_field_reports_pending_restart(client: TestClient) -> None:
+    first = client.post("/__ui__/api/config", json={"values": {"security_level": "high"}})
+    assert first.status_code == 200
+    version = client.get("/__ui__/api/config/history").json()["items"][0]["version"]
+    etag = etag_for_file(client.env_path)
+    rolled = client.post(
+        "/__ui__/api/config/rollback",
+        json={"version": version},
+        headers={"If-Match": etag},
+    )
+    assert rolled.status_code == 200, rolled.text
+    assert rolled.json()["status"] == "pending_restart"
+    assert "security_level" in rolled.json()["restart_required"]
+    assert rolled.json()["commit_state"] == "disk_committed"
 
 
 def test_rollback_requires_if_match(client: TestClient) -> None:
