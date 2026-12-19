@@ -17,6 +17,8 @@ def test_config_ux_hooks_are_present() -> None:
         "来源 ",
         "待生效",
         "p95_note",
+        "已更新",
+        "清除",
     )
     missing = [item for item in required if item not in source]
     # p95_note belongs to observability, not this UX PR; keep the config hooks only.

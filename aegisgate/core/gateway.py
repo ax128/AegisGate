@@ -326,39 +326,55 @@ def _observe_response(
         reject_reason=reject_reason,
         span=span,
     )
+    _observe_closed_stats(
+        route_label=route_label,
+        started_at=started_at,
+        status_code=response.status_code,
+        reject_reason=reject_reason,
+    )
+    return response
+
+
+def _observe_closed_stats(
+    *,
+    route_label: str,
+    started_at: float,
+    status_code: int,
+    reject_reason: str | None,
+) -> None:
     try:
         from aegisgate.core.stats import observe_closed, route_group_for_label
 
         group = route_group_for_label(route_label)
-        if group is not None:
-            error_code = "none"
-            if reject_reason in {
-                "token_not_found",
-                "invalid_filter_mode",
-                "ui_auth_required",
-                "ui_csrf_invalid",
-                "request_too_large",
-                "gateway_internal_error",
-            }:
-                error_code = (
-                    "internal_error"
-                    if reject_reason == "gateway_internal_error"
-                    else reject_reason
-                )
-            elif response.status_code >= 500:
-                error_code = "upstream_error"
-            elif response.status_code >= 400:
-                error_code = "blocked"
-            observe_closed(
-                route_group=group,
-                status_code=response.status_code,
-                latency_seconds=max(time.perf_counter() - started_at, 0.0),
-                disposition="block" if response.status_code >= 400 else "allow",
-                error_code=error_code,
+        if group is None:
+            return
+        error_code = "none"
+        if reject_reason in {
+            "token_not_found",
+            "invalid_filter_mode",
+            "ui_auth_required",
+            "ui_csrf_invalid",
+            "request_too_large",
+            "gateway_internal_error",
+        }:
+            error_code = (
+                "internal_error"
+                if reject_reason == "gateway_internal_error"
+                else reject_reason
             )
+        elif status_code >= 500:
+            error_code = "upstream_error"
+        elif status_code >= 400:
+            error_code = "blocked"
+        observe_closed(
+            route_group=group,
+            status_code=status_code,
+            latency_seconds=max(time.perf_counter() - started_at, 0.0),
+            disposition="block" if status_code >= 400 else "allow",
+            error_code=error_code,
+        )
     except Exception:
         logger.debug("closed stats observe failed", exc_info=True)
-    return response
 
 
 # ---------------------------------------------------------------------------
@@ -633,6 +649,12 @@ class GWTokenRewriteMiddleware:
                     reject_reason="invalid_filter_mode",
                     span=span,
                 )
+                _observe_closed_stats(
+                    route_label=route_label,
+                    started_at=started_at,
+                    status_code=response.status_code,
+                    reject_reason="invalid_filter_mode",
+                )
                 await response(scope, receive, send)
                 return
 
@@ -660,6 +682,12 @@ class GWTokenRewriteMiddleware:
                     status_code=response.status_code,
                     reject_reason="token_not_found",
                     span=span,
+                )
+                _observe_closed_stats(
+                    route_label=route_label,
+                    started_at=started_at,
+                    status_code=response.status_code,
+                    reject_reason="token_not_found",
                 )
                 await response(scope, receive, send)
                 return

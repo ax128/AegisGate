@@ -62,7 +62,13 @@ def test_summary_marks_p95_as_bucket_estimate(collector: StatsCollector) -> None
     summary = collector.summary("15m")
     assert summary["p95_note"] == "bucket estimate"
     assert summary["complete"] is False
+    assert summary["requests"] == 1
     assert collector.summary("24h")["complete"] is True
+    collector._closed_hourly["2000-01-01T00"] = collector._empty_closed()
+    collector._closed_hourly["2000-01-01T00"]["requests"] = 9
+    assert collector.summary("1h")["requests"] == 1
+    series = collector.series("1h", "1h")
+    assert all(str(item.get("hour") or "") >= "2000-01-01T00" for item in series["items"])
 
 
 def test_token_route_labels_stay_closed() -> None:
