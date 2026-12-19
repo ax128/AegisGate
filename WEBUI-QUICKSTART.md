@@ -180,7 +180,7 @@ curl -X POST http://127.0.0.1:18080/__ui__/api/config \
 
 ### 4.1 哪些配置改完需要重启
 
-保存配置会写入运行时配置目录中的 `.env`（`AEGIS_CONFIG_DIR`，否则 `<cwd>/config/.env`）并触发热更新。有效值优先级与启动相同：进程环境变量 > `.env` > 默认值。被进程环境覆盖的字段在配置页只读；若请求仍提交这些字段，返回 `409 source_conflict` 且不写盘。控制台只提交本次变更字段。安全关键项在启动时固定（`hot_reload._IMMUTABLE_FIELDS`），热更新不会生效。这类字段在配置页上带 **需重启** 徽章，保存后页面会给出提示条和「重启网关」按钮，不再报告一次并未发生的热重载。
+保存配置会写入运行时配置目录中的 `.env`（`AEGIS_CONFIG_DIR`，否则 `<cwd>/config/.env`）并触发热更新。配置页会显示当前解析到的配置目录和 `.env` 路径。有效值优先级与启动相同：进程环境变量 > `.env` > 默认值。被进程环境覆盖的字段在配置页只读；若请求仍提交这些字段，返回 `409 source_conflict` 且不写盘。控制台只提交本次变更字段。安全关键项在启动时固定（`hot_reload._IMMUTABLE_FIELDS`），热更新不会生效。这类字段在配置页上带 **需重启** 徽章，保存后页面会给出提示条和「重启网关」按钮，不再报告一次并未发生的热重载。
 
 配置页上可编辑、需要重启才生效的字段（即 `_IMMUTABLE_FIELDS` 的 26 项减去不在配置页开放的 `gateway_key`，共 25 项）：
 
@@ -204,6 +204,8 @@ curl -X POST http://127.0.0.1:18080/__ui__/api/config \
 改完这些项，请用本页的「重启网关」按钮，或执行 `docker compose restart aegisgate` / `python aegisgate-local.py restart`。**注意**：设了 `AEGIS_TRUSTED_PROXY_IPS` 之后，仅把 `AEGIS_XFF_STRICT_INTERNAL=false` **回滚不了** client IP 与限流键的变化；配置侧回退是清空该变量并重启。完整的不可热更新清单见 [config/README.md](config/README.md) 的「热更新说明」。
 
 ### 4.2 上游连通性测试
+
+Token 更新和删除走 `PATCH/DELETE /__ui__/api/tokens`，请求体携带目标 Token，避免把 Token 放进 URL。旧的 `PATCH/DELETE /__ui__/api/tokens/{token}` 仅作兼容层，审计和日志会把该路径写成 `/__ui__/api/tokens/{token_compat}`。
 
 Token 表单里的「测试连通性」按钮对应 `POST /__ui__/api/tokens/probe`，由**网关**向你填的上游发一次请求，把结果直接显示在表单里。上游返回 `401` / `403` 会被标为正常——说明地址通了，只是要带上客户端自己的 API key。
 

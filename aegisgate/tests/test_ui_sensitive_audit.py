@@ -143,6 +143,59 @@ def test_token_body_update_and_delete_stay_under_ui_api(client: TestClient) -> N
     dumped = str(client.audits)
     assert token not in dumped
 
+    created_legacy = client.post(
+        "/__ui__/api/tokens",
+        json={"upstream_base": "http://127.0.0.1:9/v1"},
+    )
+    legacy_token = created_legacy.json()["token"]
+    legacy_updated = client.patch(
+        f"/__ui__/api/tokens/{legacy_token}",
+        json={"upstream_base": "http://127.0.0.1:9/v1"},
+    )
+    assert legacy_updated.status_code == 200
+    legacy_deleted = client.delete(f"/__ui__/api/tokens/{legacy_token}")
+    assert legacy_deleted.status_code == 200
+    dumped_legacy = str(client.audits)
+    assert legacy_token not in dumped_legacy
+    assert any("{token_compat}" in str(item.get("route") or "") for item in client.audits)
+
+
+def test_empty_url_keeps_secret_and_clear_removes_it(client: TestClient) -> None:
+    kept = client.post(
+        "/__ui__/api/config", json={"values": {"upstream_base_url": ""}}
+    )
+    assert kept.status_code == 200
+    assert "api_key=sekrit" in client.env_path.read_text(encoding="utf-8")
+    cleared = client.post(
+        "/__ui__/api/config",
+        json={"values": {"upstream_base_url": {"clear": True}}},
+    )
+    assert cleared.status_code == 200
+    text = client.env_path.read_text(encoding="utf-8")
+    assert "api_key=sekrit" not in text
+    assert "AEGIS_UPSTREAM_BASE_URL=" in text
+
+
+def test_audit_query_redacts_token_route_and_maps_legacy_event(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aegisgate.core.audit_query import AuditFilter, query_log
+
+    audit_path = tmp_path / "audit.jsonl"
+    secret = "legacyRawTokenValue"
+    audit_path.write_text(
+        '{"event":"config_updated","route":"/__ui__/api/tokens/'
+        + secret
+        + '"}\n',
+        encoding="utf-8",
+    )
+    result = query_log(audit_path, AuditFilter(event="ui.config."))
+    assert result.items
+    dumped = str(result.items)
+    assert secret not in dumped
+    assert result.items[0]["canonical_event"] == "ui.config.update"
+    assert "{token_compat}" in str(result.items[0]["route"])
+
 
 def test_stats_clear_is_audited(client: TestClient) -> None:
     response = client.delete("/__ui__/api/stats")
