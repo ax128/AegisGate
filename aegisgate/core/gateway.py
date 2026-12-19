@@ -2009,10 +2009,9 @@ def ready() -> JSONResponse:
     # would refuse to serve a deployment that asked for exactly this. It is
     # reported because the opposite case — a tier that was meant to block and
     # quietly cannot — is invisible from outside without it.
-    non_gating_checks = {"security_rules", "risk_gate"}
+    _NON_GATING_CHECKS = frozenset({"security_rules", "risk_gate"})
     if (settings.audit_failure_action or "best_effort").strip().lower() != "block":
-        non_gating_checks.add("audit")
-    _NON_GATING_CHECKS = frozenset(non_gating_checks)
+        _NON_GATING_CHECKS = _NON_GATING_CHECKS | {"audit"}
     all_ok = all(
         value in ("ok", "disabled")
         for name, value in checks.items()
