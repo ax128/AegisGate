@@ -84,6 +84,8 @@ jobs:
         # for follow-up cleanup; this gate blocks syntax, correctness, and the
         # high-signal E4/E7/F/UP rules already clean in the current baseline.
         run: uv run ruff check --select E9,E4,E7,F,I,UP --ignore I001,UP035,UP037,UP012 .
+      - name: Architecture boundaries
+        run: uv run python scripts/check_architecture_boundaries.py
 
   mypy:
     runs-on: ubuntu-latest

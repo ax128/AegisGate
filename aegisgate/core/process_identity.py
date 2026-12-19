@@ -102,7 +102,11 @@ def log_process_identity() -> None:
 
 def process_identity_payload() -> dict[str, object]:
     """The identity block shared by ``/health`` and ``/ready``."""
-    payload: dict[str, object] = {"pid": os.getpid(), "instance": _INSTANCE_ID}
+    payload: dict[str, object] = {
+        "pid": os.getpid(),
+        "instance": _INSTANCE_ID,
+        "deployment_mode": "single_process",
+    }
     signal = multiprocess_signal()
     if signal is not None:
         # Surfaced in the body as well as the log: whoever is debugging a

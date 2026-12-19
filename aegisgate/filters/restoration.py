@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Callable, Mapping
+from typing import Any
 
 from aegisgate.config.security_rules import load_security_rules
 from aegisgate.core.context import RequestContext
@@ -17,11 +19,16 @@ from aegisgate.util.rule_regex import RulePattern, compile_rule_regex
 class RestorationFilter(BaseFilter):
     name = "restoration"
 
-    def __init__(self, store: KVStore) -> None:
+    def __init__(
+        self,
+        store: KVStore,
+        *,
+        rules_loader: Callable[[], Mapping[str, Any]] = load_security_rules,
+    ) -> None:
         self.store = store
         self._report = {"filter": self.name, "hit": False, "risk_score": 0.0}
 
-        rules = load_security_rules()
+        rules = rules_loader()
         restoration_rules = rules.get(self.name, {})
         action_map = rules.get("action_map", {}).get(self.name, {})
 

@@ -127,6 +127,7 @@ def test_ruff_job_is_a_required_python_312_check() -> None:
     assert match is not None, runs
     assert match.group(1) == _RUFF_SELECT
     assert "--ignore I001,UP035,UP037,UP012" in runs
+    assert "scripts/check_architecture_boundaries.py" in runs
 
 
 def test_mypy_job_is_a_required_python_312_check() -> None:

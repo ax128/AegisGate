@@ -466,8 +466,8 @@ Operational endpoints (no filter pipeline):
 
 | Endpoint | Purpose |
 |----------|---------|
-| `GET\|HEAD /health` | Liveness. Returns `status`, plus `pid` and `instance` so two replicas behind one address are distinguishable |
-| `GET\|HEAD /ready` | Readiness. Returns `checks` and `degraded_checks`; see [Getting Started](#docker-compose-recommended) for why a stale rules file is reported without failing readiness |
+| `GET\|HEAD /health` | Liveness. Returns `status`, `deployment_mode=single_process`, plus `pid` and `instance` so two replicas behind one address are distinguishable |
+| `GET\|HEAD /ready` | Readiness. Returns `deployment_mode=single_process`, `checks` and `degraded_checks`; see [Getting Started](#docker-compose-recommended) for why a stale rules file is reported without failing readiness |
 | `GET /metrics` | Prometheus scrape target. Only present with the `observability` extra installed, and it has no dedicated auth layer |
 | `POST /__gw__/register\|lookup\|unregister\|add\|remove` | Token administration. Each call takes `gateway_key` in the JSON body; keep them off the public internet |
 | `GET /__ui__/...` | Admin console and its JSON API. Loopback-only by default |
