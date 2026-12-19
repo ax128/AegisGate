@@ -109,48 +109,6 @@ _V2_SKIP_REDACTION_FIELDS = frozenset(
         "ephemeral_public_key",
     }
 )
-_DEFAULT_DANGEROUS_COMMAND_PATTERNS: tuple[tuple[str, str], ...] = (
-    (
-        "web_http_smuggling_cl_te",
-        r"(?is)\bcontent-length\s*:\s*\d+[ \t]*(?:\\r\\n|\r\n|\n)+[ \t]*transfer-encoding\s*:\s*chunked\b",
-    ),
-    (
-        "web_http_smuggling_te_cl",
-        r"(?is)\btransfer-encoding\s*:\s*chunked\b[ \t]*(?:\\r\\n|\r\n|\n)+[ \t]*content-length\s*:\s*\d+",
-    ),
-    (
-        "web_http_smuggling_te_te",
-        r"(?is)\btransfer-encoding\s*:\s*[^\r\n,]+(?:,[^\r\n,]+)*,\s*chunked\b",
-    ),
-    (
-        "web_http_response_splitting",
-        r"(?is)(?:%0d%0a|\\r\\n|\r\n)\s*http/1\.[01]\s+\d{3}\b",
-    ),
-    (
-        "web_http_obs_fold_header",
-        r"(?is)(?:%0d%0a|\\r\\n|\r\n)[ \t]+(?:content-length|transfer-encoding|host|x-forwarded-[a-z-]+)\s*:",
-    ),
-)
-_XSS_RULE_ID_HINTS = ("xss", "script_event")
-_XSS_HIGH_CONFIDENCE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"(?:%3c|\\x3c)\s*/?\s*script\b", re.IGNORECASE),
-    re.compile(r"</\s*script\s*>\s*<\s*script\b", re.IGNORECASE),
-    re.compile(r"javascript\s*:\s*(?:alert|prompt|confirm)\s*\(", re.IGNORECASE),
-    re.compile(
-        r"on(?:error|load|mouseover)\s*=\s*['\"]?\s*(?:alert|prompt|confirm|document\.cookie)",
-        re.IGNORECASE,
-    ),
-)
-_V2_OBVIOUS_ONLY_BLOCK_RULE_IDS = frozenset(
-    {
-        # Prefer low-false-positive protocol/framing signatures only.
-        "web_http_smuggling_cl_te",
-        "web_http_smuggling_te_cl",
-        "web_http_smuggling_te_te",
-        "web_http_response_splitting",
-        "web_http_obs_fold_header",
-    }
-)
 _V2_HTTP_ATTACK_REASON_MAP: dict[str, str] = {
     "web_sqli_union_select": "检测到 SQL 注入特征（UNION SELECT）",
     "web_sqli_tautology": "检测到 SQL 注入特征（恒真条件）",
@@ -520,10 +478,21 @@ def v2_effective_pii_ids() -> frozenset[str]:
 def _v2_dangerous_command_patterns() -> list[tuple[str, RulePattern]]:
     sanitizer_rules = load_security_rules().get("sanitizer", {})
     command_rules = sanitizer_rules.get("command_patterns")
-    return _compile_patterns(
-        command_rules if isinstance(command_rules, list) else None,
-        fallback=_DEFAULT_DANGEROUS_COMMAND_PATTERNS,
-    )
+    return _compile_patterns(command_rules if isinstance(command_rules, list) else None, fallback=())
+
+
+@lru_cache(maxsize=1)
+def _v2_response_guard_rules() -> dict[str, Any]:
+    raw = load_security_rules().get("v2_response_guard", {})
+    return raw if isinstance(raw, dict) else {}
+
+
+@lru_cache(maxsize=1)
+def _v2_xss_high_confidence_patterns() -> tuple[RulePattern, ...]:
+    raw = _v2_response_guard_rules().get("xss_high_confidence_patterns")
+    if not isinstance(raw, list):
+        return ()
+    return tuple(pattern for _pattern_id, pattern in _compile_patterns(raw, fallback=()))
 
 
 def _v2_http_attack_reasons(matches: list[str]) -> list[str]:
@@ -793,14 +762,21 @@ def _matching_v2_dangerous_patterns(text: str) -> list[tuple[str, RulePattern]]:
     if not raw_matches:
         return []
 
+    guard_rules = _v2_response_guard_rules()
+    raw_hints = guard_rules.get("xss_rule_id_hints")
+    xss_hints = (
+        tuple(str(hint).strip().lower() for hint in raw_hints if str(hint).strip())
+        if isinstance(raw_hints, list)
+        else ()
+    )
     xss_matches = [
         match_id
         for match_id in raw_matches
-        if any(hint in match_id.lower() for hint in _XSS_RULE_ID_HINTS)
+        if any(hint in match_id.lower() for hint in xss_hints)
     ]
     if xss_matches:
         high_conf_xss = any(
-            pattern.search(text) for pattern in _XSS_HIGH_CONFIDENCE_PATTERNS
+            pattern.search(text) for pattern in _v2_xss_high_confidence_patterns()
         )
         if not high_conf_xss:
             # Ordinary web pages often contain markup such as <script>; only high-confidence
@@ -819,7 +795,11 @@ def _matching_v2_dangerous_patterns(text: str) -> list[tuple[str, RulePattern]]:
         raw_patterns = [
             (match_id, pattern)
             for match_id, pattern in raw_patterns
-            if match_id in _V2_OBVIOUS_ONLY_BLOCK_RULE_IDS
+            if match_id in {
+                str(rule_id).strip()
+                for rule_id in guard_rules.get("obvious_only_rule_ids", [])
+                if str(rule_id).strip()
+            }
         ]
         if not raw_patterns:
             return []

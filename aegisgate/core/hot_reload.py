@@ -447,6 +447,8 @@ def _clear_v2_lru_caches() -> None:
         "_v2_redaction_patterns",
         "_v2_relaxed_redaction_patterns",
         "_v2_dangerous_command_patterns",
+        "_v2_response_guard_rules",
+        "_v2_xss_high_confidence_patterns",
         "_pii_pattern_ids",
     ):
         getattr(v2_router, name).cache_clear()

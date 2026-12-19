@@ -432,6 +432,25 @@ _DEFAULT_RULES: dict[str, Any] = {
         },
         "block_message": "[AegisGate] request blocked by security policy.",
     },
+    "v2_response_guard": {
+        "xss_rule_id_hints": ["xss", "script_event"],
+        "xss_high_confidence_patterns": [
+            {"id": "encoded_script_tag", "regex": r"(?:%3c|\\x3c)\s*/?\s*script\b"},
+            {"id": "nested_script_tag", "regex": r"</\s*script\s*>\s*<\s*script\b"},
+            {"id": "javascript_dialog", "regex": r"javascript\s*:\s*(?:alert|prompt|confirm)\s*\("},
+            {
+                "id": "script_event_dialog",
+                "regex": r"on(?:error|load|mouseover)\s*=\s*['\"]?\s*(?:alert|prompt|confirm|document\.cookie)",
+            },
+        ],
+        "obvious_only_rule_ids": [
+            "web_http_smuggling_cl_te",
+            "web_http_smuggling_te_cl",
+            "web_http_smuggling_te_te",
+            "web_http_response_splitting",
+            "web_http_obs_fold_header",
+        ],
+    },
     "sanitizer": {
         "thresholds": {"sanitize": 0.35, "block": 0.7},
         "discussion_context_patterns": [

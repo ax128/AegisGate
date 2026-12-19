@@ -18,7 +18,6 @@ from pathlib import Path
 import pytest
 import yaml
 
-from aegisgate.adapters.v2_proxy.router import _DEFAULT_DANGEROUS_COMMAND_PATTERNS
 from aegisgate.config.security_rules import _DEFAULT_RULES
 from aegisgate.storage.kv import KVStore
 from aegisgate.util.rule_regex import GapGuardedPattern, compile_rule_regex
@@ -79,7 +78,11 @@ def _all_rule_patterns() -> list[tuple[str, str]]:
     collected = (
         [("yaml." + label, pattern) for label, pattern in _walk(loaded)]
         + [("code." + label, pattern) for label, pattern in _walk(_DEFAULT_RULES)]
-        + [("v2." + pattern_id, pattern) for pattern_id, pattern in _DEFAULT_DANGEROUS_COMMAND_PATTERNS]
+        + [
+            ("v2." + str(item["id"]), str(item["regex"]))
+            for item in _DEFAULT_RULES["sanitizer"]["command_patterns"]
+            if isinstance(item, dict) and item.get("id") and item.get("regex")
+        ]
     )
     return list(dict.fromkeys(collected))
 
