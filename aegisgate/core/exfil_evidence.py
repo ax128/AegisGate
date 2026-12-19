@@ -32,7 +32,7 @@ walk the YAML instead of hard-coding a list.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict, cast
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from aegisgate.core.context import RequestContext
@@ -52,6 +52,25 @@ _EXFIL_PREFIX = "exfil_"
 # matches of the same rule; the audit line is not the place to enumerate them,
 # and the count is kept separately so truncation never reads as "only two hits".
 MAX_EVIDENCE_ENTRIES = 20
+
+
+class ExfilEvidence(TypedDict):
+    rule_id: str
+    dimension: str
+    filter: str
+    channel: str
+    form: str
+    offset: int | None
+    length: int | None
+
+
+class ExfilAuditBlock(TypedDict):
+    dimensions: list[str]
+    chain_complete: bool
+    decision: str
+    hit_count: int
+    evidence_truncated: bool
+    evidence: list[ExfilEvidence]
 
 
 def is_exfil_rule(rule_id: str) -> bool:
@@ -133,9 +152,9 @@ def _decision(ctx: "RequestContext") -> str:
     return "annotate"
 
 
-def summarize(ctx: "RequestContext") -> dict[str, object] | None:
+def summarize(ctx: "RequestContext") -> ExfilAuditBlock | None:
     """The ``exfil`` block of an audit record, or ``None`` when nothing matched."""
-    evidence = ctx.exfil_evidence
+    evidence = cast(list[ExfilEvidence], ctx.exfil_evidence)
     if not evidence:
         return None
     dimensions = sorted({str(item["dimension"]) for item in evidence})
