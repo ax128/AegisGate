@@ -199,6 +199,11 @@ class Settings(BaseSettings):
     audit_log_path: str = (
         "logs/audit.jsonl"  # Empty string disables the audit file; under Docker use /tmp/audit.jsonl
     )
+    audit_max_bytes: int = Field(default=50_000_000, ge=0, le=2_000_000_000)
+    audit_backup_count: int = Field(default=5, ge=0, le=100)
+    # best_effort keeps ordinary traffic available while exposing sink failure
+    # through /ready and metrics; block is reserved for compliance deployments.
+    audit_failure_action: str = "best_effort"
     enable_dangerous_response_log: bool = (
         False  # Store dangerous response samples, split by date, auto-pruning files older than 10 days
     )

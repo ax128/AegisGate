@@ -37,6 +37,7 @@ from aegisgate.config.settings import settings
 from aegisgate.util.base64_detect import looks_like_base64_blob
 from aegisgate.util.logger import logger
 from aegisgate.util.masking import NORMALIZED_MATCH_MASK, mask_for_log
+from aegisgate.util.safe_logging import safe_body_for_log, safe_error_detail, safe_url_for_log
 from aegisgate.util.rule_regex import RulePattern, compile_rule_regex
 from aegisgate.util.redaction_whitelist import (
     normalize_whitelist_keys,
@@ -249,34 +250,9 @@ def _target_host(target_url: str) -> str:
         return ""
 
 
-def _is_sensitive_query_key(name: str) -> bool:
-    normalized = re.sub(r"[^a-z0-9]+", "_", str(name or "").strip().lower())
-    return any(part in normalized for part in _V2_SENSITIVE_QUERY_KEY_PARTS)
-
-
 def _redact_v2_target_url_for_log(target_url: str) -> str:
-    try:
-        parsed = urlparse(target_url)
-        hostname = parsed.hostname or ""
-        if not hostname:
-            return mask_for_log(target_url)
-        netloc = hostname
-        if parsed.port is not None:
-            netloc = f"{netloc}:{parsed.port}"
-        query = parsed.query
-        if query:
-            query = urlencode(
-                [
-                    (key, mask_for_log(value) if _is_sensitive_query_key(key) else value)
-                    for key, value in parse_qsl(query, keep_blank_values=True)
-                ],
-                doseq=True,
-            )
-        return urlunparse(
-            (parsed.scheme, netloc, parsed.path, parsed.params, query, parsed.fragment)
-        )
-    except (TypeError, ValueError):
-        return mask_for_log(str(target_url or ""))
+    """Compatibility name for the shared URL-safe logging policy."""
+    return safe_url_for_log(target_url)
 
 
 def _v2_exact_value_tail_chars() -> int:
@@ -1229,7 +1205,7 @@ async def _proxy_v2_streaming(
             content=outbound_body,
         )
     except httpx.HTTPError as exc:
-        detail = (str(exc) or "").strip() or "connection_failed_or_timeout"
+        detail = safe_error_detail(exc) or "connection_failed_or_timeout"
         logger.warning(
             "v2 upstream unreachable target=%s error=%s",
             _redact_v2_target_url_for_log(target.original_url),
@@ -1402,7 +1378,7 @@ async def _proxy_v2_streaming(
                     else:
                         yield chunk
         except httpx.HTTPError as exc:
-            detail = (str(exc) or "").strip() or "connection_failed_or_timeout"
+            detail = safe_error_detail(exc) or "connection_failed_or_timeout"
             logger.warning(
                 "v2 upstream stream interrupted target=%s error=%s",
                 _redact_v2_target_url_for_log(target.original_url),
@@ -1478,13 +1454,7 @@ def _log_v2_request_if_debug(request: Request, body: bytes) -> None:
 
     body_text: str
     if _looks_textual_content_type(content_type):
-        body_text = body.decode("utf-8", errors="replace")
-        if "json" in content_type.lower():
-            try:
-                parsed = json.loads(body_text)
-                body_text = json.dumps(parsed, ensure_ascii=False, indent=2)
-            except (json.JSONDecodeError, TypeError, ValueError):
-                pass
+        body_text = safe_body_for_log(body, content_type)
     else:
         body_text = f"<non-text body len={body_size}>"
 
@@ -1582,7 +1552,7 @@ async def proxy_v2(request: Request, proxy_path: str = "") -> Response:
             content=outbound_body,
         )
     except httpx.HTTPError as exc:
-        detail = (str(exc) or "").strip() or "connection_failed_or_timeout"
+        detail = safe_error_detail(exc) or "connection_failed_or_timeout"
         logger.warning(
             "v2 upstream unreachable target=%s error=%s",
             _redact_v2_target_url_for_log(target.original_url),
