@@ -511,15 +511,23 @@ def register_ui_routes(app: FastAPI) -> None:
 
     def _config_audit(request: Request, event: str, result: object) -> None:
         payload = result.payload() if hasattr(result, "payload") else {}
+        session_token = _ui_session_token(request) or ""
+        session_fingerprint = (
+            hashlib.sha256(session_token.encode("utf-8")).hexdigest()[:16]
+            if session_token
+            else ""
+        )
         write_audit({
             "event": event,
             "legacy_event": "config_updated" if event == "ui.config.update" else None,
             "event_schema_version": 1,
+            "control_request_id": f"ui-ctrl-{secrets.token_hex(8)}",
+            "session_fingerprint": session_fingerprint,
             "route": str(request.url.path),
             "actor_ip": request.client.host if request.client else "unknown",
             "resource": "config",
             "operation": "validate" if event.endswith("validate") else "update",
-            "result": payload.get("status"),
+            "result": payload.get("status") or payload.get("error") or "unknown",
             "transaction_id": payload.get("transaction_id"),
             "updated_fields": sorted((payload.get("updated") or {}).keys()),
             "restart_required": payload.get("restart_required") or [],
@@ -584,8 +592,7 @@ def register_ui_routes(app: FastAPI) -> None:
             if_match=if_match_header(request),
             require_if_match=True,
         )
-        if result.ok:
-            _config_audit(request, "ui.config.update", result)
+        _config_audit(request, "ui.config.update", result)
         return _transaction_response(result)
 
     @app.post("/__ui__/api/config")
@@ -602,8 +609,7 @@ def register_ui_routes(app: FastAPI) -> None:
             if_match=if_match_header(request),
             require_if_match=False,
         )
-        if result.ok:
-            _config_audit(request, "ui.config.update", result)
+        _config_audit(request, "ui.config.update", result)
         return _transaction_response(result)
 
     @app.get("/__ui__/api/docs/{doc_id}")

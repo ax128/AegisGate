@@ -647,4 +647,10 @@ def _ui_config_payload() -> dict[str, object]:
         if source == SOURCE_DEFAULT and "pending_value" not in item:
             item.setdefault("runtime_state", "applied")
         items.append(item)
-    return {"items": items, "sections": [dict(s) for s in _UI_CONFIG_SECTIONS]}
+    env_path = current_env_path()
+    return {
+        "items": items,
+        "sections": [dict(s) for s in _UI_CONFIG_SECTIONS],
+        "config_dir": str(env_path.parent),
+        "env_path": str(env_path),
+    }
