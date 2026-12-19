@@ -84,6 +84,7 @@ from aegisgate.util.masking import mask_for_log
 from aegisgate.util.redaction_whitelist import normalize_whitelist_keys
 from aegisgate.core.audit import write_audit
 from aegisgate.core.ui_safe_values import safe_ui_url
+from aegisgate.util.safe_logging import safe_path_for_log
 import hmac
 
 _WWW_DIR = (Path(__file__).resolve().parents[2] / "www").resolve()
@@ -530,7 +531,7 @@ def register_ui_routes(app: FastAPI) -> None:
 
     @app.get("/__ui__/api/observability/timeseries")
     async def local_ui_observability_timeseries(request: Request) -> JSONResponse:
-        from aegisgate.core.stats import snapshot
+        from aegisgate.core.stats import series as stats_series
 
         window = _observability_window(request)
         if isinstance(window, JSONResponse):
@@ -538,18 +539,7 @@ def register_ui_routes(app: FastAPI) -> None:
         bucket = (request.query_params.get("bucket") or "1h").strip()
         if bucket not in {"1h", "1d"}:
             return JSONResponse(status_code=400, content={"error": "invalid_bucket"})
-        data = snapshot()
-        series = data["hourly"] if bucket == "1h" else data["daily"]
-        if len(series) > 168:
-            series = series[-168:]
-        return JSONResponse(
-            content={
-                "window": window,
-                "bucket": bucket,
-                "complete": window != "15m",
-                "items": series,
-            }
-        )
+        return JSONResponse(content=stats_series(window, bucket))
 
     @app.get("/__ui__/api/observability/facets")
     async def local_ui_observability_facets(request: Request) -> JSONResponse:
@@ -591,15 +581,23 @@ def register_ui_routes(app: FastAPI) -> None:
 
     def _config_audit(request: Request, event: str, result: object) -> None:
         payload = result.payload() if hasattr(result, "payload") else {}
+        session_token = _ui_session_token(request) or ""
+        session_fingerprint = (
+            hashlib.sha256(session_token.encode("utf-8")).hexdigest()[:16]
+            if session_token
+            else ""
+        )
         write_audit({
             "event": event,
             "legacy_event": "config_updated" if event == "ui.config.update" else None,
             "event_schema_version": 1,
-            "route": str(request.url.path),
+            "control_request_id": f"ui-ctrl-{secrets.token_hex(8)}",
+            "session_fingerprint": session_fingerprint,
+            "route": safe_path_for_log(request.url.path),
             "actor_ip": request.client.host if request.client else "unknown",
             "resource": "config",
             "operation": "validate" if event.endswith("validate") else "update",
-            "result": payload.get("status"),
+            "result": payload.get("status") or payload.get("error") or "unknown",
             "transaction_id": payload.get("transaction_id"),
             "updated_fields": sorted((payload.get("updated") or {}).keys()),
             "restart_required": payload.get("restart_required") or [],
@@ -664,8 +662,7 @@ def register_ui_routes(app: FastAPI) -> None:
             if_match=if_match_header(request),
             require_if_match=True,
         )
-        if result.ok:
-            _config_audit(request, "ui.config.update", result)
+        _config_audit(request, "ui.config.update", result)
         return _transaction_response(result)
 
     @app.post("/__ui__/api/config")
@@ -682,8 +679,7 @@ def register_ui_routes(app: FastAPI) -> None:
             if_match=if_match_header(request),
             require_if_match=False,
         )
-        if result.ok:
-            _config_audit(request, "ui.config.update", result)
+        _config_audit(request, "ui.config.update", result)
         return _transaction_response(result)
 
     @app.get("/__ui__/api/docs/{doc_id}")
