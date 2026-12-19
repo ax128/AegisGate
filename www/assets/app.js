@@ -700,6 +700,18 @@ function renderConfig(payload) {
 
   const navHost = document.getElementById("config-nav");
   const panelHost = document.getElementById("config-panels");
+  const dirNote = document.getElementById("config-dir-note");
+  if (dirNote) {
+    const envPath = Array.isArray(payload) ? "" : String(payload.env_path || "");
+    const configDir = Array.isArray(payload) ? "" : String(payload.config_dir || "");
+    if (envPath || configDir) {
+      dirNote.hidden = false;
+      dirNote.textContent = `当前配置目录 ${configDir || "—"}，读写 ${envPath || "—"}。AEGIS_CONFIG_DIR 未设置时使用 <cwd>/config。`;
+    } else {
+      dirNote.hidden = true;
+      dirNote.textContent = "";
+    }
+  }
   if (!panelHost) return;
   // Every save rebuilt all eight panels, which silently threw away whatever the
   // user had typed into the search boxes and jumped the page back up.
@@ -842,6 +854,13 @@ async function saveSection(section, statusId) {
     // and reset the docs panel to its first document mid-read.
     await refreshOverview();
   } catch (error) {
+    const degraded = error.payload && error.payload.status === "degraded";
+    if (degraded) {
+      const txn = error.payload.transaction_id || "";
+      setStatus(statusId, `配置事务降级，请记录 ${txn}`, true);
+      AegisUI.toast(`配置未能确认恢复，transaction_id=${txn}`, "warn", { timeout: 10000 });
+      return;
+    }
     if (error.code === "source_conflict") {
       setStatus(statusId, "部分字段被进程环境覆盖，本次未写入", true);
       AegisUI.toast(describeWriteError(error, "保存失败"), "warn", { timeout: 8000 });
