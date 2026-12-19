@@ -424,7 +424,6 @@ def _run_locked_transaction(
             config=_ui_config_payload(),
         )
 
-        _cleanup_sidecars(path)
     _cleanup_sidecars(path)
     original, mode = _snapshot_file(path)
     backup = None
