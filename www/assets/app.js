@@ -1022,7 +1022,39 @@ async function refreshOverview() {
   if (output) output.textContent = JSON.stringify(data, null, 2);
   bootstrapState = data;
   renderOnboarding();
+  try {
+    const overview = await fetchJson("/__ui__/api/overview");
+    renderRuntimeOverview(overview);
+  } catch (_error) {
+    const runtime = document.getElementById("overview-runtime");
+    if (runtime) runtime.hidden = true;
+  }
   return data;
+}
+
+function renderRuntimeOverview(overview) {
+  const runtime = document.getElementById("overview-runtime");
+  const alertsHost = document.getElementById("overview-alerts");
+  if (!runtime) return;
+  const readiness = overview.readiness || {};
+  const configState = overview.config_state || {};
+  const ruleState = overview.rule_state || {};
+  runtime.hidden = false;
+  runtime.textContent =
+    `就绪 ${readiness.status || "unknown"} · 配置代数 ${configState.generation ?? 0}` +
+    ` · 待生效 ${configState.pending ?? 0} · 规则代数 ${ruleState.generation ?? 0}` +
+    ` · 规则加载 ${ruleState.load || "unknown"}`;
+  if (!alertsHost) return;
+  const alerts = Array.isArray(overview.alerts) ? overview.alerts : [];
+  if (!alerts.length) {
+    alertsHost.hidden = true;
+    alertsHost.innerHTML = "";
+    return;
+  }
+  alertsHost.hidden = false;
+  alertsHost.innerHTML = alerts
+    .map((item) => `<li>${escapeHtml(item.severity || "warning")} · ${escapeHtml(item.code || "")}</li>`)
+    .join("");
 }
 
 async function loadConfigPanels() {
