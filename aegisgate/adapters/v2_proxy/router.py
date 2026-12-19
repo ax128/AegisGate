@@ -34,6 +34,10 @@ from aegisgate.util.ip_safety import (
 )
 from aegisgate.config.redact_values import load_redact_values, replace_exact_values
 from aegisgate.config.settings import settings
+from aegisgate.core.request_limits import (
+    RequestBodyLimitError,
+    read_request_body_limited,
+)
 from aegisgate.util.base64_detect import looks_like_base64_blob
 from aegisgate.util.logger import logger
 from aegisgate.util.masking import NORMALIZED_MATCH_MASK, mask_for_log
@@ -197,6 +201,13 @@ class _V2ValidatedTarget:
     sni_hostname: str | None
 
 
+class _V2UpstreamResponseTooLarge(Exception):
+    """Raised after closing an upstream response that exceeds the byte cap."""
+
+
+_V2_UPSTREAM_RESPONSE_TOO_LARGE_MESSAGE = "upstream_response_too_large"
+
+
 def _parse_host_allowlist(raw: str) -> tuple[set[str], tuple[str, ...]]:
     exact: set[str] = set()
     suffixes: list[str] = []
@@ -343,12 +354,10 @@ def _v2_http_timeout() -> httpx.Timeout:
     timeout = float(settings.upstream_timeout_seconds)
     # connect uses a capped value; read uses the full timeout for long-running requests
     connect = min(timeout, 30.0)
-    # Under burst traffic allow longer pool wait than I/O timeout to reduce false
-    # upstream_unreachable caused by short queueing contention.
-    pool_timeout = max(timeout + 5.0, timeout * 2.0)
-    return httpx.Timeout(
-        connect=connect, read=timeout, write=timeout, pool=pool_timeout
-    )
+    # Queueing is a separate reliability budget. A long-running response must
+    # never turn a saturated pool into a request that waits for many minutes.
+    pool_timeout = min(60.0, max(0.1, float(settings.v2_pool_timeout_seconds)))
+    return httpx.Timeout(connect=connect, read=timeout, write=timeout, pool=pool_timeout)
 
 
 async def _get_v2_async_client() -> httpx.AsyncClient:
@@ -886,9 +895,28 @@ def _sanitize_v2_response_json_value(value: Any) -> tuple[Any, int, list[str]]:
 def _sanitize_v2_response_body(
     body: bytes,
     content_type: str,
+    *,
+    max_chars: int | None = None,
 ) -> tuple[bytes, int, list[str]]:
     if not body or not _looks_textual_content_type(content_type):
         return body, 0, []
+
+    # The V2 non-stream contract is a Unicode-character scan budget. Decode
+    # once, inspect only the prefix, and append the untouched suffix. Do not
+    # parse or sanitize the whole JSON document after the probe was bounded.
+    if max_chars is not None:
+        text = body.decode("utf-8", errors="replace")
+        bounded_text = text[: max(0, int(max_chars))]
+        sanitized_text, replacements, matched_rules = _sanitize_v2_response_text(
+            bounded_text
+        )
+        if replacements <= 0:
+            return body, 0, []
+        return (
+            f"{sanitized_text}{text[len(bounded_text):]}".encode("utf-8"),
+            replacements,
+            matched_rules,
+        )
 
     lowered = content_type.lower()
     if "json" in lowered:
@@ -1042,19 +1070,50 @@ async def _request_v2_upstream(
     target: _V2ValidatedTarget,
     headers: Mapping[str, str],
     content: bytes,
-) -> httpx.Response:
+) -> tuple[httpx.Response, bytes]:
+    """Fetch a non-streaming response without buffering beyond the hard cap."""
+
     last_error: httpx.HTTPError | None = None
     bound_headers = _bound_request_headers(headers, request_host=target.request_host)
     extensions = _bound_request_extensions(sni_hostname=target.sni_hostname)
+    max_bytes = max(1, int(settings.max_response_length))
     for connect_url in target.connect_urls:
         try:
-            return await client.request(
-                method=method,
-                url=connect_url,
+            async with client.stream(
+                method,
+                connect_url,
                 headers=bound_headers,
                 content=content,
                 extensions=extensions,
-            )
+            ) as response:
+                declared = response.headers.get("content-length", "").strip()
+                try:
+                    declared_length = int(declared) if declared else None
+                except ValueError:
+                    declared_length = None
+                if declared_length is not None and declared_length > max_bytes:
+                    raise _V2UpstreamResponseTooLarge
+
+                chunks: list[bytes] = []
+                total = 0
+                async for chunk in response.aiter_bytes():
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise _V2UpstreamResponseTooLarge
+                    chunks.append(chunk)
+                body = b"".join(chunks)
+                materialized = httpx.Response(
+                    response.status_code,
+                    headers=response.headers,
+                    content=body,
+                    request=response.request,
+                    extensions=response.extensions,
+                )
+                return materialized, body
+        except _V2UpstreamResponseTooLarge:
+            raise
         except httpx.HTTPError as exc:
             last_error = exc
     assert last_error is not None
@@ -1528,7 +1587,22 @@ async def proxy_v2(request: Request, proxy_path: str = "") -> Response:
         )
     assert target is not None
 
-    request_body = await request.body()
+    try:
+        request_body, _request_size = await read_request_body_limited(
+            request, max_bytes=max(1, int(settings.v2_max_request_body_bytes))
+        )
+    except RequestBodyLimitError as exc:
+        status_code = 400 if exc.code == "invalid_content_length" else 413
+        return JSONResponse(
+            status_code=status_code,
+            content={
+                "error": {
+                    "message": exc.code,
+                    "type": "aegisgate_v2_error",
+                    "code": exc.code,
+                }
+            },
+        )
     _log_v2_request_if_debug(request, request_body)
     original_content_type = request.headers.get("content-type", "")
     redaction_hits: list[str] = []
@@ -1574,12 +1648,28 @@ async def proxy_v2(request: Request, proxy_path: str = "") -> Response:
         )
 
     try:
-        upstream_response = await _request_v2_upstream(
+        upstream_response, response_body = await _request_v2_upstream(
             client=client,
             method=request.method,
             target=target,
             headers=forward_headers,
             content=outbound_body,
+        )
+    except _V2UpstreamResponseTooLarge:
+        logger.warning(
+            "v2 upstream response too large target=%s max_bytes=%s",
+            _redact_v2_target_url_for_log(target.original_url),
+            settings.max_response_length,
+        )
+        return JSONResponse(
+            status_code=502,
+            content={
+                "error": {
+                    "message": _V2_UPSTREAM_RESPONSE_TOO_LARGE_MESSAGE,
+                    "type": "aegisgate_v2_error",
+                    "code": _V2_UPSTREAM_RESPONSE_TOO_LARGE_MESSAGE,
+                }
+            },
         )
     except httpx.HTTPError as exc:
         detail = (str(exc) or "").strip() or "connection_failed_or_timeout"
@@ -1600,7 +1690,6 @@ async def proxy_v2(request: Request, proxy_path: str = "") -> Response:
         )
 
     response_headers = _build_client_response_headers(upstream_response.headers)
-    response_body = upstream_response.content
     response_content_type = upstream_response.headers.get("content-type", "")
 
     # Exact-value redaction on non-streaming response body.
@@ -1630,10 +1719,10 @@ async def proxy_v2(request: Request, proxy_path: str = "") -> Response:
         and _looks_textual_content_type(response_content_type)
     ):
         max_chars = max(1_000, int(settings.v2_response_filter_max_chars))
-        probe_body = response_body[: max_chars * 4]
         sanitized_body, replacements, matches = _sanitize_v2_response_body(
-            probe_body if len(probe_body) == len(response_body) else response_body,
+            response_body,
             response_content_type,
+            max_chars=max_chars,
         )
         if replacements > 0:
             response_body = sanitized_body

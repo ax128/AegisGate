@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     enable_relay_endpoint: bool = False
 
     upstream_timeout_seconds: float = 600.0
+    # V2 connection-pool queueing is deliberately independent from long reads.
+    # Keep the default short so an exhausted pool fails fast instead of making
+    # every waiter inherit a 10-minute upstream response budget.
+    v2_pool_timeout_seconds: float = Field(default=10.0, ge=0.1, le=60.0)
     upstream_max_connections: int = 300
     upstream_max_keepalive_connections: int = 100
     # Max retries for a streaming request that hits a retryable upstream error before any byte
