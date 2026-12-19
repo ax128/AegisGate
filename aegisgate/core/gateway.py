@@ -44,7 +44,7 @@ from aegisgate.adapters.v2_proxy.router import (
     router as v2_proxy_router,
 )
 from aegisgate.config.settings import settings
-from aegisgate.core.audit import shutdown_audit_worker
+from aegisgate.core.audit import audit_sink_status, shutdown_audit_worker
 from aegisgate.core.dangerous_response_log import shutdown_dangerous_response_log_worker
 from aegisgate.core.hot_reload import HotReloader, build_watcher
 from aegisgate.core.mapping_prune_task import MappingPruneTask
@@ -52,6 +52,7 @@ from aegisgate.core.process_identity import (
     log_process_identity,
     process_identity_payload,
 )
+from aegisgate.util.safe_logging import safe_url_for_log
 from aegisgate.core.request_limits import (
     RequestBodyLimitError,
     declared_content_length,
@@ -405,7 +406,7 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
     upstream = (settings.upstream_base_url or "").strip()
     logger.info(
         "gateway config: upstream=%s security_level=%s enforce_loopback=%s v2_proxy=%s",
-        upstream or "(none — token path required)",
+        safe_url_for_log(upstream) if upstream else "(none — token path required)",
         settings.security_level,
         settings.enforce_loopback_only,
         settings.enable_v2_proxy,
@@ -1949,6 +1950,15 @@ def ready() -> JSONResponse:
     except Exception as exc:
         checks["storage"] = f"error: {type(exc).__name__}"
 
+    # Audit sink health is exposed without making ordinary best-effort audit
+    # failure remove the instance from service. Compliance deployments may set
+    # AEGIS_AUDIT_FAILURE_ACTION=block to make this check gating.
+    try:
+        audit_status = audit_sink_status()
+        checks["audit"] = str(audit_status.get("status") or "unknown")
+    except Exception:
+        checks["audit"] = "unknown"
+
     # Hot-reload watcher health
     try:
         if _hot_reloader is not None:
@@ -1998,6 +2008,8 @@ def ready() -> JSONResponse:
     # reported because the opposite case — a tier that was meant to block and
     # quietly cannot — is invisible from outside without it.
     _NON_GATING_CHECKS = frozenset({"security_rules", "risk_gate"})
+    if (settings.audit_failure_action or "best_effort").strip().lower() != "block":
+        _NON_GATING_CHECKS = _NON_GATING_CHECKS | {"audit"}
     all_ok = all(
         value in ("ok", "disabled")
         for name, value in checks.items()
