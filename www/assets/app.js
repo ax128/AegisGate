@@ -3138,6 +3138,14 @@ async function loadStats() {
   showSkeleton(tbody, 6);
   try {
     var data = await fetchJson("/__ui__/api/stats");
+    var summary = await fetchJson("/__ui__/api/observability/summary?window=24h");
+    var windowNote = document.getElementById("stats-window-note");
+    if (windowNote) {
+      windowNote.hidden = false;
+      windowNote.textContent =
+        `近 24 小时 closed 请求 ${summary.requests || 0} · P95 ${summary.p95_latency_bucket_ms || "—"} ms` +
+        `（${summary.p95_note || "bucket estimate"}） · 完整性 ${summary.completeness || "window"}`;
+    }
     var t = data.totals || {};
     document.getElementById("stats-total-requests").textContent = (t.requests || 0).toLocaleString();
     document.getElementById("stats-total-redactions").textContent = (t.redactions || 0).toLocaleString();

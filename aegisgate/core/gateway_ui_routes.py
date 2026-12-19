@@ -531,7 +531,7 @@ def register_ui_routes(app: FastAPI) -> None:
 
     @app.get("/__ui__/api/observability/timeseries")
     async def local_ui_observability_timeseries(request: Request) -> JSONResponse:
-        from aegisgate.core.stats import snapshot
+        from aegisgate.core.stats import series as stats_series
 
         window = _observability_window(request)
         if isinstance(window, JSONResponse):
@@ -539,18 +539,7 @@ def register_ui_routes(app: FastAPI) -> None:
         bucket = (request.query_params.get("bucket") or "1h").strip()
         if bucket not in {"1h", "1d"}:
             return JSONResponse(status_code=400, content={"error": "invalid_bucket"})
-        data = snapshot()
-        series = data["hourly"] if bucket == "1h" else data["daily"]
-        if len(series) > 168:
-            series = series[-168:]
-        return JSONResponse(
-            content={
-                "window": window,
-                "bucket": bucket,
-                "complete": window != "15m",
-                "items": series,
-            }
-        )
+        return JSONResponse(content=stats_series(window, bucket))
 
     @app.get("/__ui__/api/observability/facets")
     async def local_ui_observability_facets(request: Request) -> JSONResponse:
