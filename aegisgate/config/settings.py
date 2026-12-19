@@ -209,8 +209,14 @@ class Settings(BaseSettings):
     audit_log_path: str = (
         "logs/audit.jsonl"  # Empty string disables the audit file; under Docker use /tmp/audit.jsonl
     )
+    # Date/size rotation settings for the audit sink. The audit_max_bytes and
+    # audit_backup_count aliases are retained for compatibility with deployments
+    # using size-based rotation semantics.
     audit_log_max_bytes: int = Field(default=50_000_000, ge=1)
     audit_log_retention_days: int = Field(default=14, ge=1, le=3650)
+    audit_max_bytes: int = Field(default=50_000_000, ge=0, le=2_000_000_000)
+    audit_backup_count: int = Field(default=5, ge=0, le=100)
+    audit_failure_action: Literal["best_effort", "block"] = "best_effort"
     enable_dangerous_response_log: bool = (
         False  # Store dangerous response samples, split by date, auto-pruning files older than 10 days
     )

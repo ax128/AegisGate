@@ -159,6 +159,7 @@ _IMMUTABLE_FIELDS: frozenset[str] = frozenset(
         "enable_mapping_prune_task",
         "enable_builtin_compat_tokens",
         "docker_upstreams",
+        "enable_local_port_routing",
         "compat_model_map_path",
         "gw_tokens_path",
         "gw_forwards_path",

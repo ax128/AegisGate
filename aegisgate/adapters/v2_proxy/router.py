@@ -41,9 +41,12 @@ from aegisgate.util.masking import (
     NORMALIZED_MATCH_MASK,
     mask_for_log,
     redact_payload_for_log,
-    safe_url_for_log,
 )
-from aegisgate.util.request_body import read_request_body_limited
+from aegisgate.core.request_limits import (
+    RequestBodyLimitError,
+    read_request_body_limited,
+)
+from aegisgate.util.safe_logging import safe_url_for_log
 from aegisgate.util.rule_regex import RulePattern, compile_rule_regex
 from aegisgate.util.redaction_whitelist import (
     normalize_whitelist_keys,
@@ -854,9 +857,22 @@ def _sanitize_v2_response_json_value(value: Any) -> tuple[Any, int, list[str]]:
 def _sanitize_v2_response_body(
     body: bytes,
     content_type: str,
+    *,
+    max_chars: int | None = None,
 ) -> tuple[bytes, int, list[str]]:
     if not body or not _looks_textual_content_type(content_type):
         return body, 0, []
+    if max_chars is not None:
+        text = body.decode("utf-8", errors="replace")
+        prefix = text[: max(0, int(max_chars))]
+        sanitized_prefix, replacements, matched_rules = _sanitize_v2_response_text(prefix)
+        if replacements <= 0:
+            return body, 0, []
+        return (
+            f"{sanitized_prefix}{text[len(prefix):]}".encode("utf-8"),
+            replacements,
+            matched_rules,
+        )
 
     lowered = content_type.lower()
     if "json" in lowered:
@@ -1043,7 +1059,11 @@ async def _request_v2_upstream(
     last_error: httpx.HTTPError | None = None
     bound_headers = _bound_request_headers(headers, request_host=target.request_host)
     extensions = _bound_request_extensions(sni_hostname=target.sni_hostname)
-    max_response_bytes = max(1, int(settings.v2_max_response_body_bytes))
+    configured_limits = (
+        int(settings.v2_max_response_body_bytes),
+        int(settings.max_response_length),
+    )
+    max_response_bytes = min(max(1, value) for value in configured_limits if value > 0)
     for connect_url in target.connect_urls:
         try:
             async with client.stream(
@@ -1571,56 +1591,20 @@ async def proxy_v2(request: Request, proxy_path: str = "") -> Response:
     assert target is not None
 
     max_request_bytes = max(1, int(settings.v2_max_request_body_bytes))
-    content_length_header = request.headers.get("content-length", "").strip()
-    if content_length_header:
-        try:
-            declared_length = int(content_length_header)
-        except ValueError:
-            return JSONResponse(
-                status_code=400,
-                content={
-                    "error": {
-                        "message": "invalid_content_length",
-                        "type": "aegisgate_v2_error",
-                        "code": "invalid_content_length",
-                    }
-                },
-            )
-        if declared_length < 0:
-            return JSONResponse(
-                status_code=400,
-                content={
-                    "error": {
-                        "message": "invalid_content_length",
-                        "type": "aegisgate_v2_error",
-                        "code": "invalid_content_length",
-                    }
-                },
-            )
-        if declared_length > max_request_bytes:
-            return JSONResponse(
-                status_code=413,
-                content={
-                    "error": {
-                        "message": "request_body_too_large",
-                        "type": "aegisgate_v2_error",
-                        "code": "request_body_too_large",
-                    }
-                },
-            )
-
-    request_body, _request_size, exceeded = await read_request_body_limited(
-        request,
-        max_bytes=max_request_bytes,
-    )
-    if exceeded:
+    try:
+        request_body, _request_size = await read_request_body_limited(
+            request,
+            max_bytes=max_request_bytes,
+        )
+    except RequestBodyLimitError as exc:
+        status_code = 413 if exc.code == "request_body_too_large" else 400
         return JSONResponse(
-            status_code=413,
+            status_code=status_code,
             content={
                 "error": {
-                    "message": "request_body_too_large",
+                    "message": exc.code,
                     "type": "aegisgate_v2_error",
-                    "code": "request_body_too_large",
+                    "code": exc.code,
                 }
             },
         )

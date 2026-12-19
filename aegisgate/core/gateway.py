@@ -52,7 +52,8 @@ from aegisgate.core.process_identity import (
     log_process_identity,
     process_identity_payload,
 )
-from aegisgate.util.masking import mask_for_log, safe_url_for_log
+from aegisgate.util.masking import mask_for_log
+from aegisgate.util.safe_logging import safe_url_for_log
 from aegisgate.util.request_body import read_request_body_limited
 
 # --- Re-exports from sub-modules (backward compatibility) ---
@@ -2014,7 +2015,9 @@ def ready() -> JSONResponse:
     # would refuse to serve a deployment that asked for exactly this. It is
     # reported because the opposite case — a tier that was meant to block and
     # quietly cannot — is invisible from outside without it.
-    _NON_GATING_CHECKS = frozenset({"audit", "security_rules", "risk_gate"})
+    _NON_GATING_CHECKS = frozenset({"security_rules", "risk_gate"})
+    if (settings.audit_failure_action or "best_effort").strip().lower() != "block":
+        _NON_GATING_CHECKS = _NON_GATING_CHECKS | {"audit"}
     all_ok = all(
         value in ("ok", "disabled")
         for name, value in checks.items()

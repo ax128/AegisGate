@@ -22,8 +22,8 @@ from aegisgate.util.ip_safety import (
     request_host_header as _ip_request_host_header,
 )
 from aegisgate.util.logger import logger
-from aegisgate.util.masking import safe_url_for_log
 from aegisgate.util.redaction_whitelist import normalize_whitelist_keys
+from aegisgate.util.safe_logging import safe_error_detail, safe_url_for_log
 
 # Matches the route prefix used inside router; strips the gateway prefix from request_path to get
 # the upstream path
@@ -421,9 +421,8 @@ def _decode_json_or_text(body: bytes) -> dict[str, Any] | str:
 
 
 def _safe_error_detail(payload: dict[str, Any] | str) -> str:
-    """Return a stable error label without echoing upstream response content."""
-    del payload
-    return "upstream_error"
+    """Return a bounded error label without echoing credential-bearing content."""
+    return safe_error_detail(payload) or "upstream_error"
 
 
 async def _forward_json(

@@ -144,7 +144,7 @@ curl -X POST http://127.0.0.1:18080/__ui__/api/config \
 
 - **首次上手引导**：概览页给出「登录 → 注册上游 Token → 复制 Base URL」三步清单，未完成的那一步直接带动作按钮；已有 Token 或已配置 `AEGIS_UPSTREAM_BASE_URL` 时自动折叠
 - 查看服务状态、监听地址、安全级别、默认上游
-- 编辑运行参数，共 110 项，按 8 个分区呈现：基础设置、存储与保留、限额与超时、安全策略、访问控制、协议转换与路由、v2 代理、控制台
+- 编辑运行参数，共 113 项，按 8 个分区呈现：基础设置、存储与保留、限额与超时、安全策略、访问控制、协议转换与路由、v2 代理、控制台
   - 侧栏顶部有**全局搜索**，一次过滤全部 8 个分区，无命中的分区连同导航项一起折叠；快捷键 `/` 聚焦当前可见分区的搜索框
   - 每个分区带搜索框；字段按用途分组，并标注对应的环境变量名与默认值
   - 当前值与默认值不同的字段带 **已改** 徽章，旁边有「恢复默认」（只回填表单，仍需点保存）
@@ -181,7 +181,7 @@ curl -X POST http://127.0.0.1:18080/__ui__/api/config \
 
 保存配置会写入 `config/.env` 并触发热更新，但安全关键项在启动时固定（`hot_reload._IMMUTABLE_FIELDS`），热更新不会生效。这类字段在配置页上带 **需重启** 徽章，保存后页面会给出提示条和「重启网关」按钮，不再报告一次并未发生的热重载。
 
-配置页上可编辑、需要重启才生效的字段（即 `_IMMUTABLE_FIELDS` 的 15 项减去不在配置页开放的 `gateway_key`，共 14 项）：
+配置页上可编辑、需要重启才生效的字段（即 `_IMMUTABLE_FIELDS` 的 26 项减去不在配置页开放的 `gateway_key`，共 25 项）：
 
 - `AEGIS_SECURITY_LEVEL`（安全级别）
 - `AEGIS_ENFORCE_LOOPBACK_ONLY`（仅本机访问）
@@ -193,6 +193,10 @@ curl -X POST http://127.0.0.1:18080/__ui__/api/config \
 - `AEGIS_ENABLE_GATEWAY_FORWARD`、`AEGIS_FORWARD_ALLOW_PUBLIC_BASELINE_OFF`（整域名转发，见 §4.4）
 - `AEGIS_STREAM_SCAN_INTERVAL_CHUNKS`（流式探测间隔）
 - `AEGIS_LOCAL_UI_ALLOW_INTERNAL_NETWORK`（控制台内网访问）
+- `AEGIS_ENABLE_V2_PROXY`、`AEGIS_ENABLE_RELAY_ENDPOINT`（路由注册开关）
+- `AEGIS_ENABLE_MAPPING_PRUNE_TASK`、`AEGIS_ENABLE_BUILTIN_COMPAT_TOKENS`（后台任务/启动注入）
+- `AEGIS_DOCKER_UPSTREAMS`、`AEGIS_ENABLE_LOCAL_PORT_ROUTING`（启动时上游/端口路由）
+- `AEGIS_COMPAT_MODEL_MAP_PATH`、`AEGIS_SECURITY_RULES_PATH`、`AEGIS_GW_TOKENS_PATH`、`AEGIS_GW_FORWARDS_PATH`（启动路径）
 
 已写入 `.env` 但当前进程尚未采用的字段，会额外带 **待生效** 徽章，并显示 `.env` 中的新值而不是进程里的旧值。
 
