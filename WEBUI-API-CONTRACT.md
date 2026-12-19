@@ -17,7 +17,7 @@
 | --- | --- | --- |
 | 契约文档落在 `WEBUI-API-CONTRACT.md`，不写入 `docs/` | `docs/` 被 gitignore，提交后不会进入版本库 | 审查与回归测试读取仓库根目录文件 |
 | `init_config` 继续保留两套目录解析：规则 YAML 走策略目录，`.env` 走运行时配置目录 | `paths.py` 已写明 bootstrap 规则目录与运行时密钥目录是两个问题 | PR-UI-1 只统一 `.env` / Settings / hot reload / UI 读写 / ETag 到 `config_dir()`；不把规则 bootstrap 强行并入 |
-| 现有测试大量 `monkeypatch` `gateway_ui_config._ENV_PATH`，并把 `reload_settings` stub 成 `lambda: None` | 这些测试钉的是控制台保存契约，不是热更新内部实现 | PR-UI-1 保留 `_ENV_PATH` 作为可覆盖入口；`reload_settings()` 返回 `None` 时按成功处理，避免无关测试被结构化结果打断 |
+| 现有测试大量 `monkeypatch` `gateway_ui_config._ENV_PATH`，并把 `reload_settings` stub 成 `lambda: None` | 这些测试钉的是控制台保存契约，不是热更新内部实现 | PR-UI-1 保留 `_ENV_PATH` 作为可覆盖入口；测试 stub 必须返回结构化成功结果。`reload_settings()` 返回 `None` 按失败处理，避免把缺失结果当成热更新成功 |
 | 阶段 0 浏览器 smoke 在本仓库没有 Playwright/Selenium，CI 也没有浏览器 | 现有 UI 测试用 `TestClient` + 前端结构断言 | PR-UI-3 用同一套登录/CSRF/保存/冲突/掩码/重启/退出的 HTTP 会话 smoke，并断言前端提交与展示钩子；不引入新的浏览器依赖 |
 | 统计目前只在 v1 `openai_compat` 完成点记录 | v2 / Forward 尚未调用 `stats.record` | PR-UI-5 在各路径的单一完成点补采集，并用请求级标记防止重复计数 |
 | Token 列表在阶段 0 继续返回完整 token | 现有控制台复制流程依赖该字段 | 观察类 JSON、日志、Trace、Prometheus、审计仍不得出现 Token 原值 |

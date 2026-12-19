@@ -25,7 +25,11 @@ def ctx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         settings_module.settings, "enable_request_hmac_auth", False, raising=False
     )
     monkeypatch.setattr(gateway_ui_config, "_ENV_PATH", tmp_path / ".env")
-    monkeypatch.setattr(hot_reload, "reload_settings", lambda: None)
+    monkeypatch.setattr(
+        hot_reload,
+        "reload_settings",
+        lambda: hot_reload.ReloadSettingsResult(True, {"settings": "ok"}),
+    )
     audits: list[dict] = []
     monkeypatch.setattr(gateway_ui_routes, "write_audit", lambda payload: audits.append(payload))
     gw_forwards.load(replace=True)

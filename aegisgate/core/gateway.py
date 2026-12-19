@@ -366,11 +366,16 @@ def _observe_closed_stats(
             error_code = "upstream_error"
         elif status_code >= 400:
             error_code = "blocked"
+        from aegisgate.core.stats import take_closed_disposition
+
+        disposition = take_closed_disposition()
+        if disposition not in {"allow", "sanitize", "block", "pass", "review"}:
+            disposition = "block" if status_code >= 400 else "allow"
         observe_closed(
             route_group=group,
             status_code=status_code,
             latency_seconds=max(time.perf_counter() - started_at, 0.0),
-            disposition="block" if status_code >= 400 else "allow",
+            disposition=disposition,
             error_code=error_code,
         )
     except Exception:
