@@ -902,7 +902,12 @@ async function saveSection(section, statusId) {
       return;
     }
     const preview = Object.entries(values)
-      .map(([field, value]) => `${field}=${String(value)}`)
+      .map(([field, value]) => {
+        const item = findField(field) || {};
+        if (value && typeof value === "object" && value.clear) return `${field}=清除`;
+        if (item.sensitive || item.value_masked) return `${field}=已更新`;
+        return `${field}=${String(value)}`;
+      })
       .join("；");
     const confirmed = await AegisUI.confirm({
       title: "确认保存变更",

@@ -11,7 +11,7 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 
 ### Changed（配置字段体验）
 
-- 配置页显示来源、生效值、待生效值和单位格式；高风险开关和保存前 diff 需要确认。保存后展示逐字段生效结果。
+- 配置页显示来源、生效值、待生效值和单位格式；高风险开关和保存前 diff 需要确认。保存后展示逐字段生效结果。保存预览不回显敏感值或掩码 URL。
 
 ### Added（低基数统计）
 
