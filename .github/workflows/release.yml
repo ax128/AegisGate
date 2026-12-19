@@ -46,11 +46,6 @@ jobs:
       - name: Audit locked package dependencies
         run: uv run pip-audit --local
 
-      - name: Create GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --verify-tag
-
       - name: Log in to GHCR
         uses: docker/login-action@v3
         with:
@@ -74,6 +69,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            AEGIS_BUILD_COMMIT=${{ github.sha }}
           provenance: true
           sbom: true
 
@@ -86,3 +83,8 @@ jobs:
           ignore-unfixed: true
           vuln-type: os,library
           severity: CRITICAL,HIGH
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --verify-tag

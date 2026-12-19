@@ -20,7 +20,7 @@ AegisGate 是一个自托管的流水线式安全代理，专为保护 LLM API �
 - **Web 管理控制台** — 内置管理界面，支持配置管理、Token 管理、安全规则增删改查、密钥轮换和实时请求统计
 - **灵活部署** — Docker Compose 一键部署，支持 SQLite/Redis/PostgreSQL 存储后端，Caddy TLS 终结
 
-> **快速开始：** 先创建 `cliproxyapi_default` 与 `sub2api-deploy_sub2api-network` 两个 external network，再执行 `docker compose up -d --build`；网关运行在 18080 端口，管理界面登录页 `http://localhost:18080/__ui__/login`
+> **快速开始：** stock `docker-compose.yml` 可在干净主机直接执行 `docker compose up -d --build`，默认使用 SQLite、不依赖 external network，也不会注入不可达的 Docker 上游；需要联调时选择 `docker-compose.integrations.<provider>.yml` 并只创建对应网络。网关运行在 18080 端口，管理界面登录页 `http://localhost:18080/__ui__/login`
 
 核心目标：
 
@@ -717,16 +717,15 @@ curl -I http://127.0.0.1:18080/__ui__/login
 基础模式启动：
 
 ```bash
-docker network create cliproxyapi_default || true
-docker network create sub2api-deploy_sub2api-network || true
+# stock compose 不需要创建 external network
 docker compose up -d --build
 ```
 
 说明：
 
-- 仓库自带 `docker-compose.yml` 默认依赖 CLIProxyAPI 与 Sub2API 的外部 Docker 网络，因此它**不是完全独立的单 compose 文件**。
-- 同一份 compose 还会注入 `AEGIS_DOCKER_UPSTREAMS=8317:cli-proxy-api,8080:sub2api,3000:aiclient2api`。这些映射会覆盖同名数字端口回退。
-- 如果你的环境没有这些上游服务名或网络连通性，请按实际部署覆盖/删除这些网络挂载与 `AEGIS_DOCKER_UPSTREAMS`。
+- 默认 `docker-compose.yml` 只启动 AegisGate，使用 Compose 默认内部网络，不要求预先创建外部网络。
+- 默认不会注入 `AEGIS_DOCKER_UPSTREAMS`，因此不会把不可达的 Docker 服务名写入 token 表。
+- 如果需要连接 CLIProxyAPI、Sub2API 或 AIClient-2-API，请创建对应外部网络，并使用匹配的 `docker-compose.integrations.<provider>.yml` overlay；不要把外部联调配置混入基础 Compose。
 
 默认端口策略：
 
@@ -812,7 +811,7 @@ docker run --rm --network $(basename "$PWD")_default curlimages/curl:8.10.1 \
 | `AEGIS_GATEWAY_KEY` | 网关密钥（可选，Docker/CI 覆盖用）；默认从 `config/aegis_gateway.key` 自动加载，首次启动自动生成 | 文件加载 |
 | `AEGIS_ENCRYPTION_KEY` | 脱敏映射加密密钥（Fernet AES-128-CBC+HMAC，留空自动生成到 `config/aegis_fernet.key`） | 空（自动生成） |
 | `AEGIS_LOG_LEVEL` | 日志等级 | `info` |
-| `AEGIS_LOG_FULL_REQUEST_BODY` | DEBUG 下是否打印完整请求体 | `false` |
+| `AEGIS_LOG_FULL_REQUEST_BODY` | DEBUG 下是否打印有界且凭据脱敏的 JSON 请求体；非 JSON 正文仍不输出原文 | `false` |
 | `AEGIS_ENFORCE_LOOPBACK_ONLY` | 仅允许本机访问 | `true` |
 | `AEGIS_TRUSTED_PROXY_IPS` | 可信反向代理 IP（逗号分隔，支持 CIDR 如 `172.16.0.0/12`）；仅这些 IP 的 XFF 会被信任，并且从右向左跳过仍是受信代理的跳。本机 Caddy 可设 `127.0.0.1`。nginx 请写 `proxy_set_header X-Forwarded-For $remote_addr;`（与 Caddy 的 `{remote_host}` 一样覆盖客户端自带的值）。改此项需重启；`AEGIS_XFF_STRICT_INTERNAL=false` **回滚不了**它对 `_real_client_ip` / 限流键的影响。uvicorn 需带 `--no-proxy-headers` 启动（launcher 与 Dockerfile 已带）：它自己的默认行为信任 127.0.0.1，会在网关之前用 `X-Forwarded-For` 替换对端 | 空 |
 | `AEGIS_XFF_STRICT_INTERNAL` | 存在 XFF 且直连非可信代理时，将 admin / 默认 `/v1` / UI / `AEGIS_UPSTREAM_WHITELIST_URL_LIST` 旁路视为公网。置 `false` 可临时回到旧判定。需重启 | `true` |
@@ -822,7 +821,9 @@ docker run --rm --network $(basename "$PWD")_default curlimages/curl:8.10.1 \
 | `AEGIS_ALLOW_PUBLIC_UPSTREAM_WHITELIST` | 是否允许公网/非内网客户端使用上游白名单旁路（危险；默认仅内网，与 `__passthrough` 对齐） | `false` |
 | `AEGIS_STORAGE_FAILURE_ACTION` | 存储后端故障时的行为：`block`（安全默认，拒绝请求）或 `forward`（**仅**豁免映射/审计的持久化失败，不改变过滤判定与响应侧 block；未登记的请求侧过滤器仍 fail-closed） | `block` |
 | `AEGIS_MAX_MULTIPART_BODY_BYTES` | multipart 请求体上限（`/v1/files`、`/v1/images/edits`、`/v1/images/variations`） | `60000000` |
-| `AEGIS_V2_MAX_REQUEST_BODY_BYTES` | v2 token 路由请求体上限（多模态负载会超过 v1 的 JSON 上限） | `64000000` |
+| `AEGIS_V2_MAX_REQUEST_BODY_BYTES` | v2 请求体上限（所有 HTTP 方法均有界读取） | `64000000` |
+| `AEGIS_V2_MAX_RESPONSE_BODY_BYTES` | v2 非流式响应最大缓冲字节数（解码后） | `16000000` |
+| `AEGIS_V2_POOL_TIMEOUT_SECONDS` | v2 连接池等待上限，与长读超时分离 | `10` |
 | `AEGIS_ENABLE_GATEWAY_FORWARD` | 开启整域名（按 Host）转发，规则在 `config/gw_forwards.json`。需重启 | `false` |
 | `AEGIS_FORWARD_ALLOW_PUBLIC_BASELINE_OFF` | 是否允许 `expose: public` 规则关闭基线脱敏。需重启 | `false` |
 | `AEGIS_GW_FORWARDS_PATH` | 转发规则文件路径 | `config/gw_forwards.json` |
@@ -833,6 +834,8 @@ docker run --rm --network $(basename "$PWD")_default curlimages/curl:8.10.1 \
 | `AEGIS_STORAGE_BACKEND` | `sqlite`/`redis`/`postgres` | `sqlite` |
 | `AEGIS_SQLITE_DB_PATH` | sqlite 文件路径 | `logs/aegisgate.db` |
 | `AEGIS_AUDIT_LOG_PATH` | 审计日志路径 | `logs/audit.jsonl` |
+| `AEGIS_AUDIT_LOG_MAX_BYTES` | 审计活动文件大小上限，超过后轮转 | `50000000` |
+| `AEGIS_AUDIT_LOG_RETENTION_DAYS` | 审计轮转文件保留天数 | `14` |
 | `AEGIS_ENABLE_DANGEROUS_RESPONSE_LOG` | 是否保存响应侧危险样本日志 | `false` |
 | `AEGIS_DANGEROUS_RESPONSE_LOG_PATH` | 危险样本日志基路径；运行时会自动按日期切分为 `dangerous_response_samples-YYYY-MM-DD` 形式，带扩展名时会保留扩展名，并自动清理 10 天前旧文件；不可写时回退 `/tmp/aegisgate/dangerous_response_samples-YYYY-MM-DD.jsonl` | `logs/dangerous_response_samples.jsonl` |
 | `AEGIS_GW_TOKENS_PATH` | token 映射文件路径 | `config/gw_tokens.json` |
@@ -861,7 +864,7 @@ docker run --rm --network $(basename "$PWD")_default curlimages/curl:8.10.1 \
 | `AEGIS_V2_RESPONSE_FILTER_OBVIOUS_ONLY` | v2 最小误拦模式（仅拦截协议层高危签名：走私/响应拆分/报文混淆） | `true` |
 | `AEGIS_V2_TARGET_ALLOWLIST` | v2 目标主机白名单（留空即拒绝全部目标） | 空 |
 | `AEGIS_V2_RESPONSE_FILTER_BYPASS_HOSTS` | v2 响应拦截跳过域名（逗号分隔；支持 `example.com`/`.example.com`/`*.example.com`） | 空 |
-| `AEGIS_V2_RESPONSE_FILTER_MAX_CHARS` | v2 响应注入检测最大字符数 | `200000` |
+| `AEGIS_V2_RESPONSE_FILTER_MAX_CHARS` | v2 响应命令过滤扫描上限（仅扫描解码后的前缀） | `200000` |
 | `AEGIS_V2_SSE_FILTER_PROBE_MAX_CHARS` | v2 SSE 流式响应检测探针最大字符数 | `4000` |
 | `AEGIS_V2_BLOCK_INTERNAL_TARGETS` | v2 阻止请求到内网/私有 IP（SSRF 防护） | `true` |
 | `AEGIS_ENABLE_RELAY_ENDPOINT` | 启用可选的 `POST /relay/generate` Relay 兼容端点 | `false` |

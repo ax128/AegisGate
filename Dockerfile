@@ -11,6 +11,7 @@ WORKDIR /app
 # installs SQLite + semantic dependencies only; pass a comma-separated list such
 # as `redis` or `postgres` at build time for those backends.
 ARG AEGIS_STORAGE_EXTRAS=""
+ARG AEGIS_BUILD_COMMIT="unknown"
 ARG UV_VERSION="0.12.18"
 
 # Dependency layer. Copy only project metadata so a source edit does not
@@ -46,6 +47,8 @@ COPY aegisgate/policies/rules /app/bootstrap/rules
 
 COPY aegisgate/models /app/aegisgate/models
 COPY www /app/www
+
+ENV AEGIS_BUILD_COMMIT=${AEGIS_BUILD_COMMIT}
 
 RUN python -m pip install --no-cache-dir --no-deps ".[semantic]" \
     && rm -rf /app/build /app/*.egg-info \

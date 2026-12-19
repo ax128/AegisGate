@@ -767,6 +767,23 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
     return base
 
 
+def merged_builtin_rule_section(rules: dict[str, Any], section: str) -> dict[str, Any]:
+    """Return a built-in-backed section while preserving operator overrides.
+
+    Older mounted ``security_filters.yaml`` files predate sections added later.
+    Keep the file as the source of truth, but fill only missing keys from the
+    corresponding built-in section so a security feature is not silently
+    disabled after an upgrade. Explicit operator values, including empty lists,
+    still win over the built-in defaults.
+    """
+    built_in = _DEFAULT_RULES.get(section, {})
+    defaults = deepcopy(built_in) if isinstance(built_in, dict) else {}
+    configured = rules.get(section)
+    if not isinstance(configured, dict):
+        return defaults
+    return _deep_merge(defaults, configured)
+
+
 def _one_line(detail: str) -> str:
     """Collapse *detail* to a single bounded line."""
     folded = " ".join(detail.split())
@@ -786,15 +803,19 @@ def load_security_rules(path: str | None = None) -> dict[str, Any]:
         if _CACHE_RULES is not None and _CACHE_PATH == path_key and _CACHE_MTIME_NS == mtime_ns:
             return deepcopy(_CACHE_RULES)
 
-        rules = deepcopy(_DEFAULT_RULES)
         try:
             if rules_path.exists():
                 raw = yaml.safe_load(rules_path.read_text(encoding="utf-8")) or {}
                 if not isinstance(raw, dict):
                     raise ValueError(f"security rules file must be a mapping: {rules_path}")
-                rules = _deep_merge(rules, raw)
+                # Keep the built-in schema as the safety baseline. Explicit
+                # operator values, including empty lists, still override it;
+                # this also keeps older mounted files compatible with filters
+                # that read sections outside the V2 proxy.
+                rules = _deep_merge(deepcopy(_DEFAULT_RULES), raw)
                 logger.info("security rules loaded path=%s", rules_path)
             else:
+                rules = deepcopy(_DEFAULT_RULES)
                 logger.info("security rules file not found, using defaults path=%s", rules_path)
         except Exception as exc:
             # Recorded on the way out, not swallowed: every caller still sees the

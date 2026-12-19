@@ -58,7 +58,7 @@ stats、LRU 缓存、后台 worker、限流窗口全是**进程内单例**，只
 
 **状态（2026-12-19）**：阶段 0/1 的部署边界已在 PR-3 落地，PR-5/PR-8 补齐了锁文件、运行态 smoke 和单进程可见性。
 
-- ~~基线 Compose 硬依赖外部网络~~ **已完成**：默认 `docker-compose.yml` 使用内部网络；CLIProxyAPI / sub2api / AIClient-2-API 的外部联调位于 `docker-compose.integrations.yml`。
+- ~~基线 Compose 硬依赖外部网络~~ **已完成**：默认 `docker-compose.yml` 使用内部网络且不注入上游；CLIProxyAPI / sub2api / AIClient-2-API 的外部联调分别位于 provider-specific `docker-compose.integrations.<provider>.yml` overlay。
 - ~~Compose / Docker 缺少健康检查~~ **已完成**：镜像与 Compose 都提供 `/health` / `/ready` 检查，CI 在 build 后启动容器验证两个端点。
 - ~~依赖层缓存与测试文件边界~~ **已完成**：Dockerfile 先复制 `pyproject.toml` + `uv.lock`、安装锁定依赖，再复制应用；`.dockerignore` 排除测试和构建产物。
 - **仍待办**：发布后兼容矩阵、外部上游联调的真实连通性 smoke 和依赖更新自动化需按发布节奏维护，不在默认 PR smoke 中启动外部服务。

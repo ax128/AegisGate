@@ -11,7 +11,7 @@ import re
 from contextlib import AsyncExitStack
 from functools import lru_cache
 from typing import Any, AsyncGenerator, Mapping
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from urllib.parse import urlparse
 
 import ipaddress
 
@@ -22,6 +22,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from aegisgate.config.field_patterns import compile_field_value_patterns
 from aegisgate.config.security_rules import (
     load_security_rules,
+    merged_builtin_rule_section,
     pii_validator_names,
     rule_enabled,
     select_relaxed_pii_patterns,
@@ -36,7 +37,13 @@ from aegisgate.config.redact_values import load_redact_values, replace_exact_val
 from aegisgate.config.settings import settings
 from aegisgate.util.base64_detect import looks_like_base64_blob
 from aegisgate.util.logger import logger
-from aegisgate.util.masking import NORMALIZED_MATCH_MASK, mask_for_log
+from aegisgate.util.masking import (
+    NORMALIZED_MATCH_MASK,
+    mask_for_log,
+    redact_payload_for_log,
+    safe_url_for_log,
+)
+from aegisgate.util.request_body import read_request_body_limited
 from aegisgate.util.rule_regex import RulePattern, compile_rule_regex
 from aegisgate.util.redaction_whitelist import (
     normalize_whitelist_keys,
@@ -145,6 +152,10 @@ _V2_SENSITIVE_QUERY_KEY_PARTS = (
 
 _v2_async_client: httpx.AsyncClient | None = None
 _v2_client_lock = asyncio.Lock()
+# Only connection failures before request transmission are safe to retry on a
+# different resolved IP. Read/write/protocol errors may happen after the
+# upstream already performed a non-idempotent operation.
+_V2_FAILOVER_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout)
 
 
 @dataclass(frozen=True)
@@ -213,28 +224,9 @@ def _is_sensitive_query_key(name: str) -> bool:
 
 
 def _redact_v2_target_url_for_log(target_url: str) -> str:
-    try:
-        parsed = urlparse(target_url)
-        hostname = parsed.hostname or ""
-        if not hostname:
-            return mask_for_log(target_url)
-        netloc = hostname
-        if parsed.port is not None:
-            netloc = f"{netloc}:{parsed.port}"
-        query = parsed.query
-        if query:
-            query = urlencode(
-                [
-                    (key, mask_for_log(value) if _is_sensitive_query_key(key) else value)
-                    for key, value in parse_qsl(query, keep_blank_values=True)
-                ],
-                doseq=True,
-            )
-        return urlunparse(
-            (parsed.scheme, netloc, parsed.path, parsed.params, query, parsed.fragment)
-        )
-    except (TypeError, ValueError):
-        return mask_for_log(str(target_url or ""))
+    # Keep the historical helper name for callers/tests; URL masking is shared
+    # with the v1 upstream and strips userinfo plus every query value.
+    return safe_url_for_log(target_url)
 
 
 def _v2_exact_value_tail_chars() -> int:
@@ -299,14 +291,11 @@ def _v2_http_limits() -> httpx.Limits:
 
 def _v2_http_timeout() -> httpx.Timeout:
     timeout = float(settings.upstream_timeout_seconds)
-    # connect uses a capped value; read uses the full timeout for long-running requests
+    # Connection acquisition is a separate short queue budget. Long-running
+    # streaming reads must never make later requests wait for minutes.
     connect = min(timeout, 30.0)
-    # Under burst traffic allow longer pool wait than I/O timeout to reduce false
-    # upstream_unreachable caused by short queueing contention.
-    pool_timeout = max(timeout + 5.0, timeout * 2.0)
-    return httpx.Timeout(
-        connect=connect, read=timeout, write=timeout, pool=pool_timeout
-    )
+    pool_timeout = min(float(settings.v2_pool_timeout_seconds), 60.0)
+    return httpx.Timeout(connect=connect, read=timeout, write=timeout, pool=pool_timeout)
 
 
 async def _get_v2_async_client() -> httpx.AsyncClient:
@@ -476,15 +465,14 @@ def v2_effective_pii_ids() -> frozenset[str]:
 
 @lru_cache(maxsize=1)
 def _v2_dangerous_command_patterns() -> list[tuple[str, RulePattern]]:
-    sanitizer_rules = load_security_rules().get("sanitizer", {})
+    sanitizer_rules = merged_builtin_rule_section(load_security_rules(), "sanitizer")
     command_rules = sanitizer_rules.get("command_patterns")
     return _compile_patterns(command_rules if isinstance(command_rules, list) else None, fallback=())
 
 
 @lru_cache(maxsize=1)
 def _v2_response_guard_rules() -> dict[str, Any]:
-    raw = load_security_rules().get("v2_response_guard", {})
-    return raw if isinstance(raw, dict) else {}
+    return merged_builtin_rule_section(load_security_rules(), "v2_response_guard")
 
 
 @lru_cache(maxsize=1)
@@ -894,6 +882,31 @@ def _sanitize_v2_response_body(
     return sanitized_text.encode("utf-8"), replacements, matched_rules
 
 
+def _sanitize_v2_response_body_bounded(
+    body: bytes,
+    content_type: str,
+    *,
+    max_chars: int,
+) -> tuple[bytes, int, list[str]]:
+    """Sanitize only the first ``max_chars`` decoded Unicode characters."""
+    if (
+        not body
+        or max_chars <= 0
+        or not _looks_textual_content_type(content_type)
+    ):
+        return body, 0, []
+    text = body.decode("utf-8", errors="replace")
+    prefix = text[:max_chars]
+    sanitized_prefix, replacements, matched_rules = _sanitize_v2_response_text(prefix)
+    if replacements <= 0:
+        return body, 0, []
+    return (
+        f"{sanitized_prefix}{text[max_chars:]}".encode("utf-8"),
+        replacements,
+        matched_rules,
+    )
+
+
 def _apply_v2_response_sanitize_headers(
     response_headers: dict[str, str],
     *,
@@ -1015,6 +1028,10 @@ def _bound_request_extensions(
     return {"sni_hostname": sni_hostname}
 
 
+class _V2UpstreamResponseTooLarge(RuntimeError):
+    """Raised before a non-streaming upstream body is fully buffered."""
+
+
 async def _request_v2_upstream(
     *,
     client: httpx.AsyncClient,
@@ -1026,16 +1043,47 @@ async def _request_v2_upstream(
     last_error: httpx.HTTPError | None = None
     bound_headers = _bound_request_headers(headers, request_host=target.request_host)
     extensions = _bound_request_extensions(sni_hostname=target.sni_hostname)
+    max_response_bytes = max(1, int(settings.v2_max_response_body_bytes))
     for connect_url in target.connect_urls:
         try:
-            return await client.request(
-                method=method,
+            async with client.stream(
+                method,
                 url=connect_url,
                 headers=bound_headers,
                 content=content,
                 extensions=extensions,
-            )
+            ) as response:
+                declared_length = response.headers.get("content-length", "").strip()
+                if declared_length:
+                    try:
+                        if int(declared_length) > max_response_bytes:
+                            raise _V2UpstreamResponseTooLarge
+                    except ValueError:
+                        # Ignore malformed metadata and enforce the actual byte
+                        # count below instead of trusting the header.
+                        pass
+
+                chunks: list[bytes] = []
+                total = 0
+                async for chunk in response.aiter_bytes():
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > max_response_bytes:
+                        raise _V2UpstreamResponseTooLarge
+                    chunks.append(chunk)
+                return httpx.Response(
+                    status_code=response.status_code,
+                    headers=response.headers,
+                    content=b"".join(chunks),
+                    request=response.request,
+                    extensions=response.extensions,
+                )
+        except _V2UpstreamResponseTooLarge:
+            raise
         except httpx.HTTPError as exc:
+            if not isinstance(exc, _V2_FAILOVER_ERRORS):
+                raise
             last_error = exc
     assert last_error is not None
     raise last_error
@@ -1066,6 +1114,9 @@ async def _open_v2_stream(
             )
             return exit_stack, response
         except httpx.HTTPError as exc:
+            if not isinstance(exc, _V2_FAILOVER_ERRORS):
+                await exit_stack.aclose()
+                raise
             last_error = exc
             await exit_stack.aclose()
     assert last_error is not None
@@ -1209,17 +1260,16 @@ async def _proxy_v2_streaming(
             content=outbound_body,
         )
     except httpx.HTTPError as exc:
-        detail = (str(exc) or "").strip() or "connection_failed_or_timeout"
         logger.warning(
-            "v2 upstream unreachable target=%s error=%s",
+            "v2 upstream unreachable target=%s error_type=%s",
             _redact_v2_target_url_for_log(target.original_url),
-            detail,
+            type(exc).__name__,
         )
         return JSONResponse(
             status_code=502,
             content={
                 "error": {
-                    "message": f"upstream_unreachable: {detail}",
+                    "message": "upstream_unreachable",
                     "type": "aegisgate_v2_error",
                     "code": "upstream_unreachable",
                 }
@@ -1292,7 +1342,11 @@ async def _proxy_v2_streaming(
             if matches:
                 buffered_body = b"".join(buffered_chunks)
                 sanitized_body, replacements, sanitized_stream_matches = (
-                    _sanitize_v2_response_body(buffered_body, response_content_type)
+                    _sanitize_v2_response_body_bounded(
+                        buffered_body,
+                        response_content_type,
+                        max_chars=max_chars,
+                    )
                 )
                 if replacements > 0:
                     buffered_chunks = [sanitized_body]
@@ -1330,6 +1384,7 @@ async def _proxy_v2_streaming(
         saw_done = False
         saw_non_done_protocol = False
         sse_tail = ""
+        sse_protocol_tail = b""
         inject_done = False
         exact_pending_text = ""
         exact_tail_chars = 0
@@ -1345,9 +1400,12 @@ async def _proxy_v2_streaming(
                 if is_sse:
                     detected, sse_tail = _sse_done_seen_from_chunk(chunk, tail=sse_tail)
                     saw_done = saw_done or detected
+                    protocol_probe = sse_protocol_tail + chunk
                     saw_non_done_protocol = (
-                        saw_non_done_protocol or _sse_chunk_is_non_done_protocol(chunk)
+                        saw_non_done_protocol
+                        or _sse_chunk_is_non_done_protocol(protocol_probe)
                     )
+                    sse_protocol_tail = protocol_probe[-_SSE_DONE_DETECT_TAIL_CHARS:]
                 if exact_decoder is not None:
                     out_chunks, exact_pending_text = _redact_v2_exact_stream_text(
                         exact_decoder.decode(chunk, final=False),
@@ -1367,10 +1425,12 @@ async def _proxy_v2_streaming(
                             chunk, tail=sse_tail
                         )
                         saw_done = saw_done or detected
+                        protocol_probe = sse_protocol_tail + chunk
                         saw_non_done_protocol = (
                             saw_non_done_protocol
-                            or _sse_chunk_is_non_done_protocol(chunk)
+                            or _sse_chunk_is_non_done_protocol(protocol_probe)
                         )
+                        sse_protocol_tail = protocol_probe[-_SSE_DONE_DETECT_TAIL_CHARS:]
                     if exact_decoder is not None:
                         out_chunks, exact_pending_text = _redact_v2_exact_stream_text(
                             exact_decoder.decode(chunk, final=False),
@@ -1382,11 +1442,10 @@ async def _proxy_v2_streaming(
                     else:
                         yield chunk
         except httpx.HTTPError as exc:
-            detail = (str(exc) or "").strip() or "connection_failed_or_timeout"
             logger.warning(
-                "v2 upstream stream interrupted target=%s error=%s",
+                "v2 upstream stream interrupted target=%s error_type=%s",
                 _redact_v2_target_url_for_log(target.original_url),
-                detail,
+                type(exc).__name__,
             )
         finally:
             if is_sse and not saw_non_done_protocol and not saw_done:
@@ -1457,16 +1516,19 @@ def _log_v2_request_if_debug(request: Request, body: bytes) -> None:
         return
 
     body_text: str
-    if _looks_textual_content_type(content_type):
-        body_text = body.decode("utf-8", errors="replace")
-        if "json" in content_type.lower():
-            try:
-                parsed = json.loads(body_text)
-                body_text = json.dumps(parsed, ensure_ascii=False, indent=2)
-            except (json.JSONDecodeError, TypeError, ValueError):
-                pass
+    if "json" in content_type.lower():
+        try:
+            parsed = json.loads(body.decode("utf-8"))
+            body_text = json.dumps(
+                redact_payload_for_log(parsed), ensure_ascii=False, indent=2
+            )
+        except (json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError):
+            body_text = "<invalid-json body redacted>"
     else:
-        body_text = f"<non-text body len={body_size}>"
+        # Plain text and binary bodies can contain credentials with no reliable
+        # field grammar. Never emit their contents, even when debug body logging
+        # is explicitly enabled.
+        body_text = f"<body redacted len={body_size}>"
 
     total_len = len(body_text)
     if total_len <= _DEBUG_REQUEST_BODY_MAX_CHARS:
@@ -1508,7 +1570,60 @@ async def proxy_v2(request: Request, proxy_path: str = "") -> Response:
         )
     assert target is not None
 
-    request_body = await request.body()
+    max_request_bytes = max(1, int(settings.v2_max_request_body_bytes))
+    content_length_header = request.headers.get("content-length", "").strip()
+    if content_length_header:
+        try:
+            declared_length = int(content_length_header)
+        except ValueError:
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": "invalid_content_length",
+                        "type": "aegisgate_v2_error",
+                        "code": "invalid_content_length",
+                    }
+                },
+            )
+        if declared_length < 0:
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": "invalid_content_length",
+                        "type": "aegisgate_v2_error",
+                        "code": "invalid_content_length",
+                    }
+                },
+            )
+        if declared_length > max_request_bytes:
+            return JSONResponse(
+                status_code=413,
+                content={
+                    "error": {
+                        "message": "request_body_too_large",
+                        "type": "aegisgate_v2_error",
+                        "code": "request_body_too_large",
+                    }
+                },
+            )
+
+    request_body, _request_size, exceeded = await read_request_body_limited(
+        request,
+        max_bytes=max_request_bytes,
+    )
+    if exceeded:
+        return JSONResponse(
+            status_code=413,
+            content={
+                "error": {
+                    "message": "request_body_too_large",
+                    "type": "aegisgate_v2_error",
+                    "code": "request_body_too_large",
+                }
+            },
+        )
     _log_v2_request_if_debug(request, request_body)
     original_content_type = request.headers.get("content-type", "")
     redaction_hits: list[str] = []
@@ -1561,18 +1676,33 @@ async def proxy_v2(request: Request, proxy_path: str = "") -> Response:
             headers=forward_headers,
             content=outbound_body,
         )
-    except httpx.HTTPError as exc:
-        detail = (str(exc) or "").strip() or "connection_failed_or_timeout"
+    except _V2UpstreamResponseTooLarge:
         logger.warning(
-            "v2 upstream unreachable target=%s error=%s",
+            "v2 upstream response too large target=%s max_bytes=%s",
             _redact_v2_target_url_for_log(target.original_url),
-            detail,
+            settings.v2_max_response_body_bytes,
         )
         return JSONResponse(
             status_code=502,
             content={
                 "error": {
-                    "message": f"upstream_unreachable: {detail}",
+                    "message": "upstream_response_too_large",
+                    "type": "aegisgate_v2_error",
+                    "code": "upstream_response_too_large",
+                }
+            },
+        )
+    except httpx.HTTPError as exc:
+        logger.warning(
+            "v2 upstream unreachable target=%s error_type=%s",
+            _redact_v2_target_url_for_log(target.original_url),
+            type(exc).__name__,
+        )
+        return JSONResponse(
+            status_code=502,
+            content={
+                "error": {
+                    "message": "upstream_unreachable",
                     "type": "aegisgate_v2_error",
                     "code": "upstream_unreachable",
                 }
@@ -1609,11 +1739,11 @@ async def proxy_v2(request: Request, proxy_path: str = "") -> Response:
         and response_body
         and _looks_textual_content_type(response_content_type)
     ):
-        max_chars = max(1_000, int(settings.v2_response_filter_max_chars))
-        probe_body = response_body[: max_chars * 4]
-        sanitized_body, replacements, matches = _sanitize_v2_response_body(
-            probe_body if len(probe_body) == len(response_body) else response_body,
+        max_chars = max(1, int(settings.v2_response_filter_max_chars))
+        sanitized_body, replacements, matches = _sanitize_v2_response_body_bounded(
+            response_body,
             response_content_type,
+            max_chars=max_chars,
         )
         if replacements > 0:
             response_body = sanitized_body

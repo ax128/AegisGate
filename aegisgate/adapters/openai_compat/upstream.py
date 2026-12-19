@@ -22,6 +22,7 @@ from aegisgate.util.ip_safety import (
     request_host_header as _ip_request_host_header,
 )
 from aegisgate.util.logger import logger
+from aegisgate.util.masking import safe_url_for_log
 from aegisgate.util.redaction_whitelist import normalize_whitelist_keys
 
 # Matches the route prefix used inside router; strips the gateway prefix from request_path to get
@@ -234,8 +235,9 @@ def _effective_gateway_headers(request: Request) -> dict[str, str]:
         if forward_host:
             headers[_FORWARD_HOST_HEADER] = forward_host
             resolve = getattr(injected_forward_rule, "resolved_filter_overrides", None)
+            resolved_overrides = resolve() if callable(resolve) else {}
             headers[_FORWARD_OVERRIDES_HEADER] = encode_forward_overrides(
-                resolve() if callable(resolve) else {}
+                resolved_overrides if isinstance(resolved_overrides, dict) else {}
             )
         # The same outbound hygiene as the passthrough face: the LLM routes share
         # the forward host with it, so neither a client-typed X-Forwarded-For /
@@ -419,11 +421,9 @@ def _decode_json_or_text(body: bytes) -> dict[str, Any] | str:
 
 
 def _safe_error_detail(payload: dict[str, Any] | str) -> str:
-    if isinstance(payload, str):
-        return payload[:600]
-    if isinstance(payload.get("error"), str):
-        return payload["error"][:600]
-    return json.dumps(payload, ensure_ascii=False)[:600]
+    """Return a stable error label without echoing upstream response content."""
+    del payload
+    return "upstream_error"
 
 
 async def _forward_json(
@@ -431,10 +431,11 @@ async def _forward_json(
 ) -> tuple[int, dict[str, Any] | str]:
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     trace_request_id = _trace_request_id(headers)
+    log_url = safe_url_for_log(url)
     logger.debug(
         "forward_json start request_id=%s url=%s payload_bytes=%d",
         trace_request_id,
-        url,
+        log_url,
         len(body),
     )
     client = await _get_upstream_async_client()
@@ -443,19 +444,19 @@ async def _forward_json(
         logger.debug(
             "forward_json done request_id=%s url=%s status=%s",
             trace_request_id,
-            url,
+            log_url,
             response.status_code,
         )
         return response.status_code, _decode_json_or_text(response.content)
     except httpx.HTTPError as exc:
-        detail = (str(exc) or "").strip() or "connection_failed_or_timeout"
+        detail = type(exc).__name__
         logger.warning(
-            "forward_json http_error request_id=%s url=%s error=%s",
+            "forward_json http_error request_id=%s url=%s error_type=%s",
             trace_request_id,
-            url,
+            log_url,
             detail,
         )
-        raise RuntimeError(f"upstream_unreachable: {detail}") from exc
+        raise RuntimeError("upstream_unreachable: connection_failed_or_timeout") from exc
 
 
 async def _forward_multipart(
@@ -467,10 +468,11 @@ async def _forward_multipart(
 ) -> tuple[int, dict[str, Any] | str]:
     trace_request_id = _trace_request_id(headers)
     file_count = len(files or [])
+    log_url = safe_url_for_log(url)
     logger.debug(
         "forward_multipart start request_id=%s url=%s fields=%d files=%d",
         trace_request_id,
-        url,
+        log_url,
         len(data or []),
         file_count,
     )
@@ -487,19 +489,19 @@ async def _forward_multipart(
         logger.debug(
             "forward_multipart done request_id=%s url=%s status=%s",
             trace_request_id,
-            url,
+            log_url,
             response.status_code,
         )
         return response.status_code, _decode_json_or_text(response.content)
     except httpx.HTTPError as exc:
-        detail = (str(exc) or "").strip() or "connection_failed_or_timeout"
+        detail = type(exc).__name__
         logger.warning(
-            "forward_multipart http_error request_id=%s url=%s error=%s",
+            "forward_multipart http_error request_id=%s url=%s error_type=%s",
             trace_request_id,
-            url,
+            log_url,
             detail,
         )
-        raise RuntimeError(f"upstream_unreachable: {detail}") from exc
+        raise RuntimeError("upstream_unreachable: connection_failed_or_timeout") from exc
 
 
 async def _forward_multipart_pinned(
@@ -513,10 +515,11 @@ async def _forward_multipart_pinned(
 ) -> tuple[int, dict[str, Any] | str]:
     trace_request_id = _trace_request_id(headers)
     file_count = len(files or [])
+    log_url = safe_url_for_log(url)
     logger.debug(
         "forward_multipart pinned start request_id=%s url=%s targets=%d fields=%d files=%d",
         trace_request_id,
-        url,
+        log_url,
         len(connect_urls),
         len(data or []),
         file_count,
@@ -539,22 +542,24 @@ async def _forward_multipart_pinned(
             logger.debug(
                 "forward_multipart pinned done request_id=%s connect_url=%s status=%s",
                 trace_request_id,
-                connect_url,
+                safe_url_for_log(connect_url),
                 response.status_code,
             )
             return response.status_code, _decode_json_or_text(response.content)
         except httpx.HTTPError as exc:
-            last_error = exc
             logger.warning(
-                "forward_multipart pinned http_error request_id=%s connect_url=%s error=%s",
+                "forward_multipart pinned http_error request_id=%s connect_url=%s error_type=%s",
                 trace_request_id,
-                connect_url,
-                str(exc) or "connection_failed_or_timeout",
+                safe_url_for_log(connect_url),
+                type(exc).__name__,
             )
-    detail = (
-        (str(last_error) or "").strip() if last_error is not None else ""
-    ) or "connection_failed_or_timeout"
-    raise RuntimeError(f"upstream_unreachable: {detail}") from last_error
+            # Once the multipart request may have left the gateway, retrying on
+            # another IP can duplicate an upload or side effect. Only connect
+            # failures are safe failover candidates.
+            if not isinstance(exc, _FAILOVER_ERRORS):
+                raise _pinned_unreachable(exc) from exc
+            last_error = exc
+    raise RuntimeError("upstream_unreachable: connection_failed_or_timeout") from last_error
 
 
 def _normalized_host_for_sni(host_header: str) -> str | None:
@@ -584,8 +589,8 @@ _FAILOVER_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout)
 
 
 def _pinned_unreachable(exc: httpx.HTTPError) -> RuntimeError:
-    detail = (str(exc) or "").strip() or "connection_failed_or_timeout"
-    return RuntimeError(f"upstream_unreachable: {detail}")
+    del exc
+    return RuntimeError("upstream_unreachable: connection_failed_or_timeout")
 
 
 def _request_already_sent(exc: BaseException) -> bool:
@@ -627,10 +632,11 @@ async def _forward_json_pinned(
 ) -> tuple[int, dict[str, Any] | str]:
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     trace_request_id = _trace_request_id(headers)
+    log_url = safe_url_for_log(url)
     logger.debug(
         "forward_json pinned start request_id=%s url=%s targets=%d payload_bytes=%d",
         trace_request_id,
-        url,
+        log_url,
         len(connect_urls),
         len(body),
     )
@@ -650,25 +656,22 @@ async def _forward_json_pinned(
             logger.debug(
                 "forward_json pinned done request_id=%s connect_url=%s status=%s",
                 trace_request_id,
-                connect_url,
+                safe_url_for_log(connect_url),
                 response.status_code,
             )
             return response.status_code, _decode_json_or_text(response.content)
         except httpx.HTTPError as exc:
             last_error = exc
             logger.warning(
-                "forward_json pinned http_error request_id=%s connect_url=%s error=%s",
+                "forward_json pinned http_error request_id=%s connect_url=%s error_type=%s",
                 trace_request_id,
-                connect_url,
-                str(exc) or "connection_failed_or_timeout",
+                safe_url_for_log(connect_url),
+                type(exc).__name__,
             )
             # ReadTimeout 说明请求已经发出，换 IP 就是再计费一次。
             if not isinstance(exc, _FAILOVER_ERRORS):
                 raise _pinned_unreachable(exc) from exc
-    detail = (
-        (str(last_error) or "").strip() if last_error is not None else ""
-    ) or "connection_failed_or_timeout"
-    raise RuntimeError(f"upstream_unreachable: {detail}") from last_error
+    raise RuntimeError("upstream_unreachable: connection_failed_or_timeout") from last_error
 
 
 async def _forward_stream_lines(
@@ -678,10 +681,11 @@ async def _forward_stream_lines(
 ) -> AsyncGenerator[bytes, None]:
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     trace_request_id = _trace_request_id(headers)
+    log_url = safe_url_for_log(url)
     logger.debug(
         "forward_stream start request_id=%s url=%s payload_bytes=%d",
         trace_request_id,
-        url,
+        log_url,
         len(body),
     )
     client = await _get_upstream_async_client()
@@ -692,7 +696,7 @@ async def _forward_stream_lines(
             logger.debug(
                 "forward_stream connected request_id=%s url=%s status=%s",
                 trace_request_id,
-                url,
+                log_url,
                 resp.status_code,
             )
             if resp.status_code >= 400:
@@ -702,14 +706,13 @@ async def _forward_stream_lines(
                 if chunk:
                     yield chunk
     except httpx.HTTPError as exc:
-        detail = (str(exc) or "").strip() or "connection_failed_or_timeout"
         logger.warning(
-            "forward_stream http_error request_id=%s url=%s error=%s",
+            "forward_stream http_error request_id=%s url=%s error_type=%s",
             trace_request_id,
-            url,
-            detail,
+            log_url,
+            type(exc).__name__,
         )
-        raise RuntimeError(f"upstream_unreachable: {detail}") from exc
+        raise RuntimeError("upstream_unreachable: connection_failed_or_timeout") from exc
 
 
 async def _forward_stream_lines_pinned(
@@ -722,10 +725,11 @@ async def _forward_stream_lines_pinned(
 ) -> AsyncGenerator[bytes, None]:
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     trace_request_id = _trace_request_id(headers)
+    log_url = safe_url_for_log(url)
     logger.debug(
         "forward_stream pinned start request_id=%s url=%s targets=%d payload_bytes=%d",
         trace_request_id,
-        url,
+        log_url,
         len(connect_urls),
         len(body),
     )
@@ -747,7 +751,7 @@ async def _forward_stream_lines_pinned(
                 logger.debug(
                     "forward_stream pinned connected request_id=%s connect_url=%s status=%s",
                     trace_request_id,
-                    connect_url,
+                    safe_url_for_log(connect_url),
                     resp.status_code,
                 )
                 if resp.status_code >= 400:
@@ -763,15 +767,12 @@ async def _forward_stream_lines_pinned(
         except httpx.HTTPError as exc:
             last_error = exc
             logger.warning(
-                "forward_stream pinned http_error request_id=%s connect_url=%s error=%s",
+                "forward_stream pinned http_error request_id=%s connect_url=%s error_type=%s",
                 trace_request_id,
-                connect_url,
-                str(exc) or "connection_failed_or_timeout",
+                safe_url_for_log(connect_url),
+                type(exc).__name__,
             )
             # 已经向下游交出过字节，或请求已经发出，都不能换下一个 IP。
             if yielded_any or not isinstance(exc, _FAILOVER_ERRORS):
                 raise _pinned_unreachable(exc) from exc
-    detail = (
-        (str(last_error) or "").strip() if last_error is not None else ""
-    ) or "connection_failed_or_timeout"
-    raise RuntimeError(f"upstream_unreachable: {detail}") from last_error
+    raise RuntimeError("upstream_unreachable: connection_failed_or_timeout") from last_error

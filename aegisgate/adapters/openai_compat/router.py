@@ -153,6 +153,7 @@ from aegisgate.core.semantic import SemanticServiceClient
 from aegisgate.policies.policy_engine import PolicyEngine
 from aegisgate.util.debug_excerpt import debug_log_original, info_log_sanitized
 from aegisgate.util.logger import logger
+from aegisgate.util.masking import safe_url_for_log
 from aegisgate.util.redaction_whitelist import normalize_whitelist_keys
 
 
@@ -3254,8 +3255,12 @@ def _error_response(
     ctx.response_disposition = "block"
     ctx.disposition_reasons.append(reason)
     ctx.enforcement_actions.append(f"upstream:{reason}")
-    # Guarantee the agent side receives a non-empty reason (error + detail)
-    detail_str = ((detail or "").strip() or reason)[:600]
+    # Upstream responses and transport exceptions can contain provider text or
+    # URLs with credentials. Expose only the stable gateway reason to clients.
+    if reason.startswith("upstream_"):
+        detail_str = reason
+    else:
+        detail_str = ((detail or "").strip() or reason)[:600]
     try:
         _write_audit_event(ctx, boundary=boundary)
     except Exception as exc:  # pragma: no cover - operational guard
@@ -3455,7 +3460,7 @@ async def _execute_chat_stream_once(
         logger.info(
             "chat stream bypassed filters request_id=%s upstream=%s",
             ctx.request_id,
-            prepared.upstream_base,
+            safe_url_for_log(prepared.upstream_base),
         )
         opened_bypass = await _open_pinned_stream(
             url=prepared.upstream_url,
@@ -4045,7 +4050,7 @@ async def _execute_responses_stream_once(
         logger.info(
             "responses stream bypassed filters request_id=%s upstream=%s",
             ctx.request_id,
-            prepared.upstream_base,
+            safe_url_for_log(prepared.upstream_base),
         )
         opened_bypass = await _open_pinned_stream(
             url=prepared.upstream_url,
@@ -4687,7 +4692,7 @@ async def _execute_chat_once(
         logger.info(
             "chat completion bypassed filters request_id=%s upstream=%s",
             ctx.request_id,
-            upstream_base,
+            safe_url_for_log(upstream_base),
         )
         return passthrough_chat_response(
             upstream_body,
@@ -5074,7 +5079,7 @@ async def _execute_responses_once(
         logger.info(
             "responses endpoint bypassed filters request_id=%s upstream=%s",
             ctx.request_id,
-            upstream_base,
+            safe_url_for_log(upstream_base),
         )
         return passthrough_responses_output(
             upstream_body,
@@ -6214,8 +6219,8 @@ async def _execute_generic_stream_once(
         logger.debug(
             "generic stream upstream request_id=%s base=%s url=%s",
             ctx.request_id,
-            upstream_base,
-            upstream_url,
+            safe_url_for_log(upstream_base),
+            safe_url_for_log(upstream_url),
         )
     except ValueError as exc:
         logger.warning(
@@ -6598,8 +6603,8 @@ async def _execute_generic_once(
         logger.debug(
             "generic proxy upstream request_id=%s base=%s url=%s",
             ctx.request_id,
-            upstream_base,
-            upstream_url,
+            safe_url_for_log(upstream_base),
+            safe_url_for_log(upstream_url),
         )
     except ValueError as exc:
         logger.warning(

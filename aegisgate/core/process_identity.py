@@ -25,6 +25,7 @@ import os
 import sys
 import uuid
 
+from aegisgate import __version__
 from aegisgate.util.logger import logger
 
 # Regenerated per process, including per forked worker: that is the point — two
@@ -100,9 +101,19 @@ def log_process_identity() -> None:
     )
 
 
+def _build_commit() -> str:
+    for name in ("AEGIS_BUILD_COMMIT", "GIT_COMMIT", "SOURCE_COMMIT"):
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value[:128]
+    return "unknown"
+
+
 def process_identity_payload() -> dict[str, object]:
-    """The identity block shared by ``/health`` and ``/ready``."""
+    """The identity and release block shared by ``/health`` and ``/ready``."""
     payload: dict[str, object] = {
+        "version": __version__,
+        "commit": _build_commit(),
         "pid": os.getpid(),
         "instance": _INSTANCE_ID,
         "deployment_mode": "single_process",

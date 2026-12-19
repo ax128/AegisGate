@@ -80,6 +80,7 @@ from aegisgate.core.gw_tokens import (
     update_and_rename as gw_tokens_update_and_rename,
 )
 from aegisgate.util.logger import logger
+from aegisgate.util.masking import mask_for_log
 from aegisgate.util.redaction_whitelist import normalize_whitelist_keys
 from aegisgate.core.audit import write_audit
 import hmac
@@ -259,7 +260,9 @@ async def _probe_upstream(upstream_base: str) -> dict[str, object]:
         # A host that urlparse accepts can still be rejected deeper down —
         # "https://xn--/" raises idna.IDNAError, which is not an HTTPError.
         # A probe is a diagnostic; reporting the failure beats a 500.
-        logger.warning("ui upstream probe failed unexpectedly error=%s", exc)
+        logger.warning(
+            "ui upstream probe failed unexpectedly error_type=%s", type(exc).__name__
+        )
         return {
             "reachable": False,
             "reason": "invalid_host",
@@ -651,7 +654,9 @@ def register_ui_routes(app: FastAPI) -> None:
         except ValueError as exc:
             return JSONResponse(status_code=400, content={"error": "invalid_params", "detail": str(exc)})
         except OSError as exc:
-            logger.warning("ui token register persistence failed error=%s", exc)
+            logger.warning(
+                "ui token register persistence failed error_type=%s", type(exc).__name__
+            )
             return JSONResponse(status_code=500, content={"error": "token_persistence_failed"})
         base_url = _gateway_token_base_url(request, token)
         return JSONResponse(
@@ -698,7 +703,11 @@ def register_ui_routes(app: FastAPI) -> None:
         except ValueError as exc:
             return JSONResponse(status_code=400, content={"error": "invalid_params", "detail": str(exc)})
         except OSError as exc:
-            logger.warning("ui token update persistence failed token=%s error=%s", token, exc)
+            logger.warning(
+                "ui token update persistence failed token=%s error_type=%s",
+                mask_for_log(token),
+                type(exc).__name__,
+            )
             return JSONResponse(status_code=500, content={"error": "token_persistence_failed"})
         if not updated:
             return JSONResponse(status_code=404, content={"error": "token_not_found"})
@@ -713,7 +722,11 @@ def register_ui_routes(app: FastAPI) -> None:
         try:
             removed = gw_tokens_unregister(token)
         except OSError as exc:
-            logger.warning("ui token delete persistence failed token=%s error=%s", token, exc)
+            logger.warning(
+                "ui token delete persistence failed token=%s error_type=%s",
+                mask_for_log(token),
+                type(exc).__name__,
+            )
             return JSONResponse(status_code=500, content={"error": "token_persistence_failed"})
         if removed:
             return JSONResponse(content={"ok": True})

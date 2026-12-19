@@ -1,24 +1,14 @@
-# Optional external-upstream profile. The base docker-compose.yml is standalone.
-# Use:
-#   docker compose -f docker-compose.yml -f docker-compose.integrations.yml up -d
-# Create only the networks for services that are actually enabled.
+# Compatibility integration overlay with no external-network dependency.
+# For a real external upstream, choose exactly one of the explicit overlays:
+#   docker-compose.integrations.cliproxy.yml
+#   docker-compose.integrations.sub2api.yml
+#   docker-compose.integrations.aiclient2api.yml
+# Combining multiple explicit overlays is supported when all referenced networks
+# already exist and AEGIS_DOCKER_UPSTREAMS lists the matching services.
 services:
   aegisgate:
     environment:
-      AEGIS_DOCKER_UPSTREAMS: "${AEGIS_DOCKER_UPSTREAMS:-8317:cli-proxy-api,8080:sub2api,3000:aiclient2api}"
+      # Safe default: this file alone never injects an unreachable Docker upstream.
+      AEGIS_DOCKER_UPSTREAMS: "${AEGIS_DOCKER_UPSTREAMS:-}"
     networks:
       - default
-      - cliproxy_net
-      - sub2api_net
-      - aiclient2api_net
-
-networks:
-  cliproxy_net:
-    external: true
-    name: ${CLIPROXY_NETWORK:-cliproxyapi_default}
-  sub2api_net:
-    external: true
-    name: ${SUB2API_NETWORK:-sub2api-deploy_sub2api-network}
-  aiclient2api_net:
-    external: true
-    name: ${AICLIENT2API_NETWORK:-aiclient2api_default}

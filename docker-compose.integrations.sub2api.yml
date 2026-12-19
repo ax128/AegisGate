@@ -1,0 +1,14 @@
+# External sub2api integration. Create the network before starting:
+# docker network create sub2api-deploy_sub2api-network
+services:
+  aegisgate:
+    environment:
+      AEGIS_DOCKER_UPSTREAMS: "${AEGIS_DOCKER_UPSTREAMS:-8080:sub2api}"
+    networks:
+      - default
+      - sub2api_net
+
+networks:
+  sub2api_net:
+    external: true
+    name: ${SUB2API_NETWORK:-sub2api-deploy_sub2api-network}

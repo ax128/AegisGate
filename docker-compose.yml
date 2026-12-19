@@ -7,6 +7,7 @@ services:
       dockerfile: Dockerfile
       args:
         AEGIS_STORAGE_EXTRAS: "${AEGIS_STORAGE_EXTRAS:-}"
+        AEGIS_BUILD_COMMIT: "${AEGIS_BUILD_COMMIT:-unknown}"
     container_name: aegisgate
     user: "10001:10001"
     security_opt:
@@ -44,8 +45,8 @@ services:
       # takes precedence over port routing).
       # Format: token:service[:port], comma-separated. When port is omitted it defaults to token.
       # To rename or repoint: edit this variable and restart the gateway.
-      # The base profile is standalone. Use docker-compose.integrations.yml
-      # when the external upstream networks are intentionally present.
+      # The base profile is standalone. Use a provider-specific
+      # docker-compose.integrations.<provider>.yml overlay for external upstreams.
       AEGIS_DOCKER_UPSTREAMS: "${AEGIS_DOCKER_UPSTREAMS:-}"
     volumes:
       - ./logs:/app/logs:rw

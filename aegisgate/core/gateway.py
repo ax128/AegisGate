@@ -44,7 +44,7 @@ from aegisgate.adapters.v2_proxy.router import (
     router as v2_proxy_router,
 )
 from aegisgate.config.settings import settings
-from aegisgate.core.audit import shutdown_audit_worker
+from aegisgate.core.audit import audit_sink_health, shutdown_audit_worker
 from aegisgate.core.dangerous_response_log import shutdown_dangerous_response_log_worker
 from aegisgate.core.hot_reload import HotReloader, build_watcher
 from aegisgate.core.mapping_prune_task import MappingPruneTask
@@ -52,6 +52,8 @@ from aegisgate.core.process_identity import (
     log_process_identity,
     process_identity_payload,
 )
+from aegisgate.util.masking import mask_for_log, safe_url_for_log
+from aegisgate.util.request_body import read_request_body_limited
 
 # --- Re-exports from sub-modules (backward compatibility) ---
 from aegisgate.core.gateway_keys import (  # noqa: F401
@@ -400,7 +402,7 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
     upstream = (settings.upstream_base_url or "").strip()
     logger.info(
         "gateway config: upstream=%s security_level=%s enforce_loopback=%s v2_proxy=%s",
-        upstream or "(none — token path required)",
+        safe_url_for_log(upstream) if upstream else "(none — token path required)",
         settings.security_level,
         settings.enforce_loopback_only,
         settings.enable_v2_proxy,
@@ -601,7 +603,9 @@ class GWTokenRewriteMiddleware:
 
         mapping = gw_tokens_get(token)
         if not mapping:
-            logger.warning("gw_token not found token=%s path=%s", token, path)
+            logger.warning(
+                "gw_token not found token=%s path=%s", mask_for_log(token), path
+            )
             with trace_span(
                 "gateway.request",
                 http_method=method,
@@ -933,39 +937,8 @@ async def _read_request_body_limited(
     *,
     max_bytes: int,
 ) -> tuple[bytes, int, bool]:
-    """Read request body from stream with a hard size cap.
-
-    Returns: (body, total_size, exceeded_limit)
-    """
-    if max_bytes <= 0:
-        body = await request.body()
-        return body, len(body), False
-
-    total = 0
-    exceeded = False
-    collected = bytearray()
-    async for chunk in request.stream():
-        if not chunk:
-            continue
-        chunk_size = len(chunk)
-        total += chunk_size
-        if exceeded:
-            continue
-        if total <= max_bytes:
-            collected.extend(chunk)
-            continue
-        keep = max_bytes - (total - chunk_size)
-        if keep > 0:
-            collected.extend(chunk[:keep])
-        exceeded = True
-
-    if exceeded:
-        return b"", total, True
-
-    body = bytes(collected)
-    # Preserve body for downstream handlers after stream consumption.
-    request._body = body  # type: ignore[attr-defined]
-    return body, total, False
+    """Backward-compatible wrapper around the shared bounded body reader."""
+    return await read_request_body_limited(request, max_bytes=max_bytes)
 
 
 def _xff_from_untrusted_direct_peer(request: Request) -> bool:
@@ -1350,16 +1323,23 @@ async def security_boundary_middleware(request: Request, call_next):
 
         cached_body: bytes | None = None
         content_length_header = request.headers.get("content-length", "").strip()
-        if (
-            effective_max_body_bytes > 0
-            and method in {"POST", "PUT", "PATCH"}
-            and content_length_header
-        ):
+        if effective_max_body_bytes <= 0:
+            # A configured non-positive limit must never turn into an unbounded
+            # read. Settings validation rejects this in normal startup; this
+            # guard protects tests and hot-reload callers that mutate settings.
+            effective_max_body_bytes = 1
+            boundary["max_request_body_bytes"] = effective_max_body_bytes
+        if content_length_header:
             try:
                 content_length = int(content_length_header)
             except ValueError:
                 logger.warning(
                     "boundary reject invalid content-length path=%s", request.url.path
+                )
+                return await finish_drain("invalid_content_length", 400)
+            if content_length < 0:
+                logger.warning(
+                    "boundary reject negative content-length path=%s", request.url.path
                 )
                 return await finish_drain("invalid_content_length", 400)
             if content_length > effective_max_body_bytes:
@@ -1369,25 +1349,37 @@ async def security_boundary_middleware(request: Request, call_next):
                     effective_max_body_bytes,
                     request.url.path,
                 )
-                return await finish_drain("request_body_too_large", 413)
-            boundary["request_body_size"] = content_length
-        elif effective_max_body_bytes > 0 and method in {"POST", "PUT", "PATCH"}:
-            cached_body, request_size, exceeded = await _read_request_body_limited(
-                request,
-                max_bytes=effective_max_body_bytes,
-            )
-            boundary["request_body_size"] = request_size
-            if exceeded:
                 boundary["rejected_reason"] = "request_body_too_large"
-                logger.warning(
-                    "boundary reject oversize request actual_size=%s max=%s path=%s",
-                    request_size,
-                    effective_max_body_bytes,
-                    request.url.path,
-                )
                 return finish(
                     _blocked_response(status_code=413, reason="request_body_too_large")
                 )
+
+        # Read every method through the same bounded path. GET/DELETE and even
+        # HEAD/OPTIONS may legally carry a body; leaving them to request.body()
+        # would reintroduce an unbounded v2 path.
+        cached_body, request_size, exceeded = await _read_request_body_limited(
+            request,
+            max_bytes=effective_max_body_bytes,
+        )
+        declared_size = 0
+        if content_length_header:
+            # The header was parsed and validated above. Retain it for the
+            # boundary record when a synthetic/empty ASGI stream supplies no
+            # chunks; actual enforcement still comes from the bounded reader.
+            declared_size = int(content_length_header)
+        boundary["request_body_size"] = max(request_size, declared_size)
+        if exceeded:
+            boundary["rejected_reason"] = "request_body_too_large"
+            logger.warning(
+                "boundary reject oversize request actual_size=%s max=%s method=%s path=%s",
+                request_size,
+                effective_max_body_bytes,
+                method,
+                request.url.path,
+            )
+            return finish(
+                _blocked_response(status_code=413, reason="request_body_too_large")
+            )
 
         if settings.enable_request_hmac_auth:
             secret = settings.request_hmac_secret
@@ -1437,7 +1429,7 @@ async def security_boundary_middleware(request: Request, call_next):
                     _blocked_response(status_code=400, reason="hmac_nonce_too_long")
                 )
 
-            body = cached_body if cached_body is not None else await request.body()
+            body = cached_body if cached_body is not None else b""
             boundary["request_body_size"] = len(body)
             payload = build_signature_payload(
                 timestamp=timestamp,
@@ -1630,7 +1622,7 @@ async def gw_register(request: Request) -> JSONResponse:
         else:
             token, already_registered = gw_tokens_register(upstream_base)
     except OSError as exc:
-        logger.warning("gw token register persistence failed error=%s", exc)
+        logger.warning("gw token register persistence failed error_type=%s", type(exc).__name__)
         return JSONResponse(
             status_code=500,
             content={
@@ -1724,7 +1716,7 @@ async def gw_add(request: Request) -> JSONResponse:
             token, upstream_base=next_upstream_base, whitelist_key=next_whitelist
         )
     except OSError as exc:
-        logger.warning("gw token update persistence failed token=%s error=%s", token, exc)
+        logger.warning("gw token update persistence failed token=%s error_type=%s", mask_for_log(token), type(exc).__name__)
         return JSONResponse(
             status_code=500,
             content={"error": "token_persistence_failed"},
@@ -1783,7 +1775,7 @@ async def gw_remove(request: Request) -> JSONResponse:
             token, upstream_base=upstream_base, whitelist_key=next_whitelist
         )
     except OSError as exc:
-        logger.warning("gw token remove persistence failed token=%s error=%s", token, exc)
+        logger.warning("gw token remove persistence failed token=%s error_type=%s", mask_for_log(token), type(exc).__name__)
         return JSONResponse(
             status_code=500,
             content={"error": "token_persistence_failed"},
@@ -1883,7 +1875,7 @@ async def gw_unregister(request: Request) -> JSONResponse:
     try:
         removed = gw_tokens_unregister(token)
     except OSError as exc:
-        logger.warning("gw token unregister persistence failed token=%s error=%s", token, exc)
+        logger.warning("gw token unregister persistence failed token=%s error_type=%s", mask_for_log(token), type(exc).__name__)
         return JSONResponse(
             status_code=500,
             content={"error": "token_persistence_failed"},
@@ -1935,7 +1927,10 @@ def health() -> dict:
 @app.head("/ready")
 def ready() -> JSONResponse:
     if not getattr(app.state, "ready", False):
-        return JSONResponse(status_code=503, content={"status": "starting"})
+        return JSONResponse(
+            status_code=503,
+            content={"status": "starting", **process_identity_payload()},
+        )
 
     checks: dict[str, str] = {}
 
@@ -1971,6 +1966,9 @@ def ready() -> JSONResponse:
     except Exception:
         checks["security_rules"] = "unknown"
 
+    audit_health = audit_sink_health()
+    checks["audit"] = str(audit_health.get("status", "unknown"))
+
     # Risk-gate reachability — reported, deliberately not gating (see below).
     try:
         from aegisgate.adapters.openai_compat.router import policy_engine
@@ -1999,7 +1997,7 @@ def ready() -> JSONResponse:
     # would refuse to serve a deployment that asked for exactly this. It is
     # reported because the opposite case — a tier that was meant to block and
     # quietly cannot — is invisible from outside without it.
-    _NON_GATING_CHECKS = frozenset({"security_rules", "risk_gate"})
+    _NON_GATING_CHECKS = frozenset({"audit", "security_rules", "risk_gate"})
     all_ok = all(
         value in ("ok", "disabled")
         for name, value in checks.items()
@@ -2018,6 +2016,7 @@ def ready() -> JSONResponse:
             # reading only the top of the body, not just to whoever diffs
             # ``checks`` against a list of expected values.
             "degraded_checks": degraded,
+            "audit": audit_health,
             **process_identity_payload(),
         },
     )

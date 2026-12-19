@@ -30,9 +30,9 @@ class Settings(BaseSettings):
     port: int = 18080
     enable_relay_endpoint: bool = False
 
-    upstream_timeout_seconds: float = 600.0
-    upstream_max_connections: int = 300
-    upstream_max_keepalive_connections: int = 100
+    upstream_timeout_seconds: float = Field(default=600.0, gt=0, le=3600)
+    upstream_max_connections: int = Field(default=300, ge=1, le=10_000)
+    upstream_max_keepalive_connections: int = Field(default=100, ge=0, le=10_000)
     # Max retries for a streaming request that hits a retryable upstream error before any byte
     # has been sent to the client.
     # 0 disables it; enable explicitly and keep it small (1-2) so failing traffic is not amplified.
@@ -68,7 +68,12 @@ class Settings(BaseSettings):
     max_multipart_body_bytes: int = 60_000_000
     # Token-routed generic-proxy requests (CLIProxyAPI etc.) may carry large
     # multimodal payloads (inline image/video) above the 12MB text JSON limit.
-    v2_max_request_body_bytes: int = 64_000_000
+    v2_max_request_body_bytes: int = Field(default=64_000_000, ge=1)
+    # Non-streaming v2 responses are buffered for filtering and therefore need
+    # an explicit byte cap independent from the v1 character limit.
+    v2_max_response_body_bytes: int = Field(default=16_000_000, ge=1)
+    # Pool acquisition is a short queue budget, not an upstream read budget.
+    v2_pool_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
     # Host-forwarded (baseUrl) requests are a true reverse proxy and may carry
     # the same large payloads; the boundary raises its cap to the larger of this
     # and the v2 limit for requests carrying aegis_forward_rule.
@@ -192,8 +197,8 @@ class Settings(BaseSettings):
     v2_response_filter_obvious_only: bool = True
     v2_target_allowlist: str = ""
     v2_response_filter_bypass_hosts: str = ""
-    v2_response_filter_max_chars: int = 200_000
-    v2_sse_filter_probe_max_chars: int = 4_000
+    v2_response_filter_max_chars: int = Field(default=200_000, ge=1)
+    v2_sse_filter_probe_max_chars: int = Field(default=4_000, ge=1)
 
     # Periodic mapping_store cleanup: deletes mappings older than pending_data_ttl_seconds so
     # long-running instances do not grow the database forever.
@@ -204,6 +209,8 @@ class Settings(BaseSettings):
     audit_log_path: str = (
         "logs/audit.jsonl"  # Empty string disables the audit file; under Docker use /tmp/audit.jsonl
     )
+    audit_log_max_bytes: int = Field(default=50_000_000, ge=1)
+    audit_log_retention_days: int = Field(default=14, ge=1, le=3650)
     enable_dangerous_response_log: bool = (
         False  # Store dangerous response samples, split by date, auto-pruning files older than 10 days
     )
@@ -242,7 +249,7 @@ class Settings(BaseSettings):
 
     risk_score_threshold: float = Field(default=0.7, ge=0.0, le=1.0)
     # Request pipeline timeout action: "block" (safe default) or "pass" (legacy)
-    request_pipeline_timeout_action: str = "block"
+    request_pipeline_timeout_action: Literal["block", "pass"] = "block"
     # Admin endpoint rate limit: max requests per minute per client IP
     admin_rate_limit_per_minute: int = 30
 
