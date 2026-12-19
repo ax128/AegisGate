@@ -42,7 +42,11 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         gateway_ui_routes.settings, "security_rules_path", str(rules_path), raising=False
     )
-    monkeypatch.setattr(hot_reload, "reload_settings", lambda: None)
+    monkeypatch.setattr(
+        hot_reload,
+        "reload_settings",
+        lambda: hot_reload.ReloadSettingsResult(True, {"settings": "ok"}),
+    )
     monkeypatch.setattr(gateway_ui_routes, "write_audit", lambda payload: None)
 
     app = FastAPI()

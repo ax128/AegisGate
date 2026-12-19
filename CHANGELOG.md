@@ -24,6 +24,7 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 - Token 更新/删除新增请求体接口，路径保持在 `/__ui__/api/tokens`；旧 raw-token 路径仅作兼容层，日志与访问日志脱敏原始 path。
 - Token、Compose、清空统计及既有控制面写操作写入版本化审计事件。观测标签仍为 `token_v1` / `token_v2`。
 - 控制面审计和审计查询对 Token 兼容路径脱敏；URL 字段支持显式清除，空值仍表示保持。查询层把旧事件名映射到 `ui.<resource>.<operation>`。
+- 规则写入审计保持 `ui.rule.update`，同时记录 `operation=add|update|delete` 和对应旧事件名。
 
 ### Changed（WebUI 配置来源与保存事务）
 
@@ -31,6 +32,7 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 - 控制台配置保存改为锁内 ETag 校验、严格 Boolean 解析、按变更字段提交；进程环境覆盖字段返回 `source_conflict` 且不写盘。
 - `reload_settings()` 返回结构化结果；热更新失败会恢复原文件字节和权限，无法证明恢复时返回 `degraded`。
 - 配置读取响应返回当前 `config_dir` / `env_path`；配置保存失败也会写入控制面审计，并带 `control_request_id` 与 `session_fingerprint`。
+- 配置事务增加跨进程文件锁；`reload_settings()` 无结构化结果时按失败处理；下次保存会清理残留事务备份。
 
 ### Added（WebUI 阶段 0 契约冻结）
 

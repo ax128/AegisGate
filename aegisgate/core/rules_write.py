@@ -662,6 +662,15 @@ def _verify_applied(
     return problems
 
 
+def _legacy_rule_event(audit: dict[str, Any] | None) -> str:
+    operation = str((audit or {}).get("operation") or "update")
+    return {
+        "add": "ui_rule_added",
+        "update": "ui_rule_updated",
+        "delete": "ui_rule_deleted",
+    }.get(operation, "ui_rule_updated")
+
+
 def write_rules_file(
     build: Callable[[RulesSnapshot], RulesChange],
     *,
@@ -755,6 +764,9 @@ def write_rules_file(
             # unchanged document would still rotate a backup out of the window.
             write_audit({
                 "event": event,
+                "legacy_event": _legacy_rule_event(change.audit),
+                "resource": "rule",
+                "operation": str((change.audit or {}).get("operation") or "update"),
                 "actor_ip": actor,
                 "rules_file": str(path),
                 "result": "ok",
@@ -773,6 +785,9 @@ def write_rules_file(
 
         base_audit = {
             "event": event,
+            "legacy_event": _legacy_rule_event(change.audit),
+            "resource": "rule",
+            "operation": str((change.audit or {}).get("operation") or "update"),
             "actor_ip": actor,
             "rules_file": str(path),
             "backup": backup.name if backup else None,
