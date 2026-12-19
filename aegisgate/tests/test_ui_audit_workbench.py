@@ -56,3 +56,8 @@ def test_frontend_exposes_event_and_request_id_filters() -> None:
     assert 'id="audit-request-id"' in html
     assert "request_id" in js
     assert "确认导出审计" in js
+    assert "audit-facets" in html
+    assert "audit-timeline" in html
+    assert "/__ui__/api/audit/facets" in js
+    assert "/__ui__/api/audit/timeline/" in js
+    assert 'key === "q"' in js

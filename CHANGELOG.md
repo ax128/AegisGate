@@ -11,8 +11,8 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 
 ### Added（审计工作台）
 
-- 审计列表和导出支持精确 `request_id` 与事件前缀筛选；新增 facets 与 request timeline。
-- 筛选状态写入 URL 时不包含敏感值。危险样本原文查看和导出需要确认，并标明 UTC 时区。
+- 审计列表和导出支持精确 `request_id` 与事件前缀筛选；新增 facets 与 request timeline，并在工作台展示。
+- 筛选状态写入 URL 时不包含全文关键词等敏感值，刷新后可还原。危险样本支持 cursor 与 `request_id` 关联，原文查看和导出需要确认。时间输入按 UTC 提交。
 
 ### Added（配置历史与安全回滚）
 
