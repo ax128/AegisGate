@@ -36,6 +36,7 @@ from aegisgate.adapters.openai_compat.compat_bridge import (
     passthrough_responses_output,
 )
 from aegisgate.adapters.openai_compat import execution_common, renderers, stream_transport
+from aegisgate.adapters.openai_compat.stream_state_machine import StreamProbeState
 from aegisgate.adapters.openai_compat.forwarding_classifier import (
     classify_forwarding_intent,
 )
@@ -3565,11 +3566,12 @@ async def _execute_chat_stream_once(
         return opened
 
     async def guarded_generator() -> AsyncGenerator[bytes, None]:
-        stream_window = ""
-        pending_frames: list[bytes] = []
-        chunk_count = 0
+        stream_state = StreamProbeState(max_window_chars=_STREAM_WINDOW_MAX_CHARS)
+        stream_window = stream_state.window
+        pending_frames = stream_state.pending_frames
+        chunk_count = stream_state.chunk_count
         emitted_content_chunks = 0
-        last_probed_chunk = 0
+        last_probed_chunk = stream_state.last_probed_chunk
         saw_tool_call_chunk = False
         accumulated_tool_calls: dict[tuple[int, int], dict[str, Any]] = {}
         saw_terminal_chunk = False
@@ -3604,7 +3606,8 @@ async def _execute_chat_stream_once(
                             chunk_count=chunk_count,
                             force_semantic=True,
                         )
-                        last_probed_chunk = chunk_count
+                        stream_state.mark_probed()
+                        last_probed_chunk = stream_state.last_probed_chunk
                         if decision:
                             blocked_reason = decision
                             logger.info(
@@ -3644,8 +3647,8 @@ async def _execute_chat_stream_once(
                 is_content_event = bool(chunk_text or tool_calls)
 
                 if chunk_text:
-                    stream_window = _trim_stream_window(stream_window, chunk_text)
-                    chunk_count += 1
+                    stream_window = stream_state.append_content(chunk_text)
+                    chunk_count = stream_state.chunk_count
 
                 if tool_calls:
                     saw_tool_call_chunk = True
@@ -3656,7 +3659,7 @@ async def _execute_chat_stream_once(
                     )
 
                 if is_content_event:
-                    pending_frames.append(line)
+                    stream_state.hold(line)
 
                 should_probe = bool(tool_calls) or bool(
                     chunk_text
@@ -3677,7 +3680,8 @@ async def _execute_chat_stream_once(
                         chunk_count=chunk_count,
                         tool_calls=tool_calls,
                     )
-                    last_probed_chunk = chunk_count
+                    stream_state.mark_probed()
+                    last_probed_chunk = stream_state.last_probed_chunk
                     if decision:
                         blocked_reason = decision
                         logger.info(
