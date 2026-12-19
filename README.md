@@ -909,6 +909,8 @@ The semantic service should return a JSON object:
 | [config/README.md](config/README.md) | ZH | Mounted config directory, hot-reload limits, `model_map.json`, `gw_tokens.json` |
 | [CHANGELOG.md](CHANGELOG.md) | ZH | Release history and breaking changes |
 | [ROADMAP.md](ROADMAP.md) | ZH | Architectural work not yet done, and known trade-offs |
+| [docs/deployment-capabilities.md](docs/deployment-capabilities.md) | EN | Deployment capability matrix, release traceability, and security configuration checklist |
+| [docs/release-checklist.md](docs/release-checklist.md) | EN | Tag, artifact, image, rollback, and release verification checklist |
 
 ## Agent Skill
 

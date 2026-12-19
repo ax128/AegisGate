@@ -2,19 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
-Section names follow [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), but the file does
-**not** yet follow the rest of the convention: there are no dated version sections, only
-`[Unreleased]` and a `[Previous]` archive, and the same section name recurs several times within
-each. Collapsing those into dated releases is tracked in [ROADMAP.md](ROADMAP.md).
+Section names follow [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). The historical
+entries under `[Unreleased]` and `[Previous]` are retained for compatibility with existing release
+notes; new optimization deliveries use a dated entry and must be summarized before a release tag.
+The release workflow validates the tag against `pyproject.toml` and `aegisgate.__version__`.
 
 ## [Unreleased]
+
+### Added（全面优化交付，2026-12-19）
+
+- PR-1 至 PR-4 已分别完成 V2 资源边界、敏感日志/审计、存储与 Compose 能力矩阵、启动时固定配置契约；PR-5 至 PR-8 在未合并的独立分支上继续补齐锁文件/发布闭环、规则单一真源、流式状态机 spike、架构边界守护和单进程可见性。
+- 默认部署契约是独立 SQLite + 单进程；Redis/PostgreSQL、外部 Docker 上游和 observability 都必须显式启用对应能力。详见 `docs/deployment-capabilities.md`。
+- 每个 PR 保留专项回归、回滚说明和独立分支；本次优化不自动合并任何 PR。
 
 ### Changed（CI 质量门禁）
 
 - **覆盖率低于 75% 现在会让构建失败。** `fail_under` 从 50 调到 75，覆盖率检查不再
-  `continue-on-error`。lint（ruff，只开 `E9,F63,F7,F82`）、类型检查（mypy）、
-  依赖审计（pip-audit）和镜像构建（只构建、不推送）都是必过检查。
-  `ruff`、`mypy`、`pip-audit` 只加在 `dev` extras 里。
+  `continue-on-error`。CI 使用 `uv.lock` 进行锁定安装，测试矩阵覆盖 Python 3.10–3.13；
+  Ruff 逐步扩大到 `E9,E4,E7,F,I,UP`（保留明确的现有基线忽略项），生产模块 mypy、
+  pip-audit、可选 extra import smoke、架构边界检查和 Docker `/health`/`/ready` smoke 都是必过检查。
+  发布 tag 还会校验 `pyproject.toml`、包运行时版本和 tag 一致后再发布 wheel/sdist 与 GHCR 镜像。
 
 ### Fixed（控制台首屏不再拉取全部面板）
 
