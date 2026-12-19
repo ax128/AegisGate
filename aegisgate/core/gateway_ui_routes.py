@@ -84,6 +84,7 @@ from aegisgate.util.masking import mask_for_log
 from aegisgate.util.redaction_whitelist import normalize_whitelist_keys
 from aegisgate.core.audit import write_audit
 from aegisgate.core.ui_safe_values import safe_ui_url
+from aegisgate.util.safe_logging import safe_path_for_log
 import hmac
 
 _WWW_DIR = (Path(__file__).resolve().parents[2] / "www").resolve()
@@ -533,7 +534,7 @@ def register_ui_routes(app: FastAPI) -> None:
             "event_schema_version": 1,
             "control_request_id": f"ui-ctrl-{secrets.token_hex(8)}",
             "session_fingerprint": session_fingerprint,
-            "route": str(request.url.path),
+            "route": safe_path_for_log(request.url.path),
             "actor_ip": request.client.host if request.client else "unknown",
             "resource": "config",
             "operation": "validate" if event.endswith("validate") else "update",

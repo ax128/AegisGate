@@ -500,9 +500,28 @@ function createInputField(item, card) {
   }
   // Numbers stay strings here; the server coerces and range-checks them.
   const read = () => input.value;
-  input.addEventListener("input", () => updateFieldValue(item.field, read(), card));
+  input.addEventListener("input", () => {
+    delete card.dataset.clearUrl;
+    updateFieldValue(item.field, read(), card);
+  });
   input.addEventListener("change", () => updateFieldValue(item.field, read(), card));
-  return input;
+  if (!(item.value_masked && item.has_value && !item.blocked_by_environment)) {
+    return input;
+  }
+  const wrap = document.createElement("div");
+  wrap.className = "field-input-row";
+  wrap.appendChild(input);
+  const clearBtn = document.createElement("button");
+  clearBtn.type = "button";
+  clearBtn.className = "btn-sm-ghost";
+  clearBtn.textContent = "清除";
+  clearBtn.addEventListener("click", () => {
+    card.dataset.clearUrl = "1";
+    input.value = "";
+    markDirty(item.field, card);
+  });
+  wrap.appendChild(clearBtn);
+  return wrap;
 }
 
 function buildFieldCard(item) {
@@ -802,6 +821,11 @@ function collectSectionValues(section) {
   configState.filter((item) => item.section === section).forEach((item) => {
     if (!dirtyFields.has(item.field) || item.blocked_by_environment) return;
     if (item.sensitive || item.value_masked) {
+      const card = document.getElementById(`card-${item.field}`);
+      if (card && card.dataset.clearUrl === "1") {
+        values[item.field] = { clear: true };
+        return;
+      }
       const input = document.getElementById(fieldId(item));
       const typed = input ? input.value.trim() : "";
       if (typed) values[item.field] = typed;
