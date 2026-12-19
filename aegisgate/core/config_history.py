@@ -212,6 +212,7 @@ def rollback_to_version(
     from aegisgate.config.source import blocked_by_environment, parse_env_file
     from aegisgate.core.config_transaction import (
         _CONFIG_LOCK,
+        _env_file_lock,
         _reload_outcome,
         _restore_file,
         _snapshot_file,
@@ -235,115 +236,116 @@ def rollback_to_version(
 
     with _CONFIG_LOCK:
         path = current_env_path()
-        current_etag = etag_for_file(path)
-        if not if_match_is_specific(if_match) or if_match_is_stale(if_match, current_etag):
-            return {
-                "ok": False,
-                "status": "rejected",
-                "commit_state": "none",
-                "error": "etag_mismatch" if if_match else "if_match_required",
-                "http_status": 409,
-                "old_etag": current_etag,
-            }
-        target_values = parse_env_file_bytes(snapshot)
-        current_values = parse_env_file(path)
-        changed_fields = []
-        for env_name, field_name in env_to_field.items():
-            if target_values.get(env_name) != current_values.get(env_name):
-                changed_fields.append(field_name)
-        blocked = {name: True for name in changed_fields if blocked_by_environment(name)}
-        if blocked:
-            return {
-                "ok": False,
-                "status": "source_conflict",
-                "commit_state": "none",
-                "error": "source_conflict",
-                "blocked_by_environment": blocked,
-                "http_status": 409,
-            }
-        candidate_error = _validate_snapshot(target_values, field_map)
-        if candidate_error:
-            return {
-                "ok": False,
-                "status": "rejected",
-                "commit_state": "none",
-                "error": "invalid_field_value",
-                "detail": candidate_error,
-                "http_status": 400,
-            }
-        original, mode = _snapshot_file(path)
-        try:
-            _write_private(path, snapshot)
-            os.chmod(path, mode if mode else 0o600)
-        except OSError:
-            _restore_file(path, original, mode)
-            return {
-                "ok": False,
-                "status": "rejected",
-                "commit_state": "none",
-                "error": "env_write_failed",
-                "http_status": 500,
-            }
-        reload_ok, components, error, restore_complete = _reload_outcome(reload_settings())
-        if reload_ok:
-            from aegisgate.core.gateway_ui_config import _restart_required_fields
-            from aegisgate.core.runtime_status import bump_config_generation
-
-            restart_required = sorted(
-                name for name in changed_fields if name in _restart_required_fields()
-            )
-            status = "pending_restart" if restart_required else "applied"
-            commit_state = (
-                "disk_committed" if restart_required else "disk_and_runtime_committed"
-            )
-            new_etag = etag_for_file(path)
-            bump_config_generation(
-                {
-                    "status": status,
-                    "transaction_id": f"ui-rollback-{version}",
-                    "commit_state": commit_state,
+        with _env_file_lock(path):
+            current_etag = etag_for_file(path)
+            if not if_match_is_specific(if_match) or if_match_is_stale(if_match, current_etag):
+                return {
+                    "ok": False,
+                    "status": "rejected",
+                    "commit_state": "none",
+                    "error": "etag_mismatch" if if_match else "if_match_required",
+                    "http_status": 409,
+                    "old_etag": current_etag,
                 }
-            )
+            target_values = parse_env_file_bytes(snapshot)
+            current_values = parse_env_file(path)
+            changed_fields = []
+            for env_name, field_name in env_to_field.items():
+                if target_values.get(env_name) != current_values.get(env_name):
+                    changed_fields.append(field_name)
+            blocked = {name: True for name in changed_fields if blocked_by_environment(name)}
+            if blocked:
+                return {
+                    "ok": False,
+                    "status": "source_conflict",
+                    "commit_state": "none",
+                    "error": "source_conflict",
+                    "blocked_by_environment": blocked,
+                    "http_status": 409,
+                }
+            candidate_error = _validate_snapshot(target_values, field_map)
+            if candidate_error:
+                return {
+                    "ok": False,
+                    "status": "rejected",
+                    "commit_state": "none",
+                    "error": "invalid_field_value",
+                    "detail": candidate_error,
+                    "http_status": 400,
+                }
+            original, mode = _snapshot_file(path)
             try:
-                record_history(
-                    transaction_id=f"ui-rollback-{version}",
-                    etag=new_etag,
-                    previous_bytes=original,
-                    updated={name: True for name in changed_fields},
-                    status=status,
+                _write_private(path, snapshot)
+                os.chmod(path, mode if mode else 0o600)
+            except OSError:
+                _restore_file(path, original, mode)
+                return {
+                    "ok": False,
+                    "status": "rejected",
+                    "commit_state": "none",
+                    "error": "env_write_failed",
+                    "http_status": 500,
+                }
+            reload_ok, components, error, restore_complete = _reload_outcome(reload_settings())
+            if reload_ok:
+                from aegisgate.core.gateway_ui_config import _restart_required_fields
+                from aegisgate.core.runtime_status import bump_config_generation
+
+                restart_required = sorted(
+                    name for name in changed_fields if name in _restart_required_fields()
                 )
-            except Exception:
-                logger.warning("config rollback history record failed", exc_info=True)
-            return {
-                "ok": True,
-                "status": status,
-                "commit_state": commit_state,
-                "http_status": 200,
-                "version": version,
-                "changed_fields": changed_fields,
-                "restart_required": restart_required,
-                "component_results": components,
-                "new_etag": new_etag,
-            }
-        restored = _restore_file(path, original, mode)
-        runtime_ok, _, _, runtime_complete = _reload_outcome(reload_settings())
-        if restored and runtime_ok and restore_complete and runtime_complete:
+                status = "pending_restart" if restart_required else "applied"
+                commit_state = (
+                    "disk_committed" if restart_required else "disk_and_runtime_committed"
+                )
+                new_etag = etag_for_file(path)
+                bump_config_generation(
+                    {
+                        "status": status,
+                        "transaction_id": f"ui-rollback-{version}",
+                        "commit_state": commit_state,
+                    }
+                )
+                try:
+                    record_history(
+                        transaction_id=f"ui-rollback-{version}",
+                        etag=new_etag,
+                        previous_bytes=original,
+                        updated={name: True for name in changed_fields},
+                        status=status,
+                    )
+                except Exception:
+                    logger.warning("config rollback history record failed", exc_info=True)
+                return {
+                    "ok": True,
+                    "status": status,
+                    "commit_state": commit_state,
+                    "http_status": 200,
+                    "version": version,
+                    "changed_fields": changed_fields,
+                    "restart_required": restart_required,
+                    "component_results": components,
+                    "new_etag": new_etag,
+                }
+            restored = _restore_file(path, original, mode)
+            runtime_ok, _, _, runtime_complete = _reload_outcome(reload_settings())
+            if restored and runtime_ok and restore_complete and runtime_complete:
+                return {
+                    "ok": False,
+                    "status": "rejected",
+                    "commit_state": "none",
+                    "error": "reload_failed",
+                    "detail": error,
+                    "http_status": 500,
+                }
             return {
                 "ok": False,
-                "status": "rejected",
-                "commit_state": "none",
-                "error": "reload_failed",
+                "status": "degraded",
+                "commit_state": "unknown",
+                "error": "reload_degraded",
                 "detail": error,
-                "http_status": 500,
+                "http_status": 503,
             }
-        return {
-            "ok": False,
-            "status": "degraded",
-            "commit_state": "unknown",
-            "error": "reload_degraded",
-            "detail": error,
-            "http_status": 503,
-        }
 
 
 def _validate_snapshot(

@@ -243,7 +243,11 @@ class TestConfigRoute:
         env_path = tmp_path / ".env"
         env_path.write_text("AEGIS_LOG_LEVEL=info\n", encoding="utf-8")
         monkeypatch.setattr(ui_config, "_ENV_PATH", env_path)
-        monkeypatch.setattr(hot_reload, "reload_settings", lambda: None)
+        monkeypatch.setattr(
+            hot_reload,
+            "reload_settings",
+            lambda: hot_reload.ReloadSettingsResult(True, {"settings": "ok"}),
+        )
         monkeypatch.setattr(gateway_ui_routes, "write_audit", lambda payload: None)
 
         app = FastAPI()

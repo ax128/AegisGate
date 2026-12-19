@@ -6,6 +6,7 @@ Data is persisted to config/stats.json and restored automatically after a restar
 from __future__ import annotations
 
 import atexit
+import contextvars
 import json
 import queue
 import tempfile
@@ -545,12 +546,31 @@ class StatsCollector:
         }
 
 
+_CLOSED_DISPOSITION: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "aegis_closed_disposition", default=None
+)
+
+
 def _resolve_action(ctx: RequestContext) -> str:
     if ctx.request_disposition == "block" or ctx.response_disposition == "block":
         return "block"
     if ctx.request_disposition == "sanitize" or ctx.response_disposition == "sanitize":
         return "sanitize"
+    if "filter_mode:passthrough" in ctx.security_tags:
+        return "pass"
+    if ctx.requires_human_review:
+        return "review"
     return "allow"
+
+
+def remember_closed_disposition(ctx: RequestContext) -> None:
+    _CLOSED_DISPOSITION.set(_resolve_action(ctx))
+
+
+def take_closed_disposition() -> str | None:
+    value = _CLOSED_DISPOSITION.get()
+    _CLOSED_DISPOSITION.set(None)
+    return value
 
 
 # ── module-level singleton ──
