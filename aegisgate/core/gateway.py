@@ -53,6 +53,11 @@ from aegisgate.core.process_identity import (
     process_identity_payload,
 )
 from aegisgate.util.safe_logging import safe_url_for_log
+from aegisgate.core.request_limits import (
+    RequestBodyLimitError,
+    declared_content_length,
+    read_request_body_limited,
+)
 
 # --- Re-exports from sub-modules (backward compatibility) ---
 from aegisgate.core.gateway_keys import (  # noqa: F401
@@ -900,17 +905,17 @@ def _header_smuggling_conflict(request: Request) -> tuple[str | None, str | None
     if len(content_length_values) > 1:
         if len(set(content_length_values)) > 1:
             return (
-                "conflicting_content_length",
+                "invalid_content_length",
                 "conflicting content-length headers are not allowed",
             )
         return (
-            "duplicate_content_length",
+            "invalid_content_length",
             "multiple content-length headers are not allowed",
         )
 
     if content_length_values and transfer_encoding_values:
         return (
-            "content_length_transfer_encoding_conflict",
+            "invalid_content_length",
             "content-length with transfer-encoding is not allowed",
         )
 
@@ -934,38 +939,11 @@ async def _read_request_body_limited(
     *,
     max_bytes: int,
 ) -> tuple[bytes, int, bool]:
-    """Read request body from stream with a hard size cap.
-
-    Returns: (body, total_size, exceeded_limit)
-    """
-    if max_bytes <= 0:
-        body = await request.body()
-        return body, len(body), False
-
-    total = 0
-    exceeded = False
-    collected = bytearray()
-    async for chunk in request.stream():
-        if not chunk:
-            continue
-        chunk_size = len(chunk)
-        total += chunk_size
-        if exceeded:
-            continue
-        if total <= max_bytes:
-            collected.extend(chunk)
-            continue
-        keep = max_bytes - (total - chunk_size)
-        if keep > 0:
-            collected.extend(chunk[:keep])
-        exceeded = True
-
-    if exceeded:
-        return b"", total, True
-
-    body = bytes(collected)
-    # Preserve body for downstream handlers after stream consumption.
-    request._body = body  # type: ignore[attr-defined]
+    """Compatibility wrapper around the shared bounded request reader."""
+    try:
+        body, total = await read_request_body_limited(request, max_bytes=max_bytes)
+    except RequestBodyLimitError as exc:
+        return b"", exc.total_size, True
     return body, total, False
 
 
@@ -1054,6 +1032,15 @@ async def security_boundary_middleware(request: Request, call_next):
         # gw-token rewrite; /v2 is the direct generic-proxy path.
         v2_max_body_bytes = int(settings.v2_max_request_body_bytes)
         forward_rule = request.scope.get("aegis_forward_rule")
+        if forward_rule is None:
+            rewritten_path = str(request.scope.get("path") or "")
+            if rewritten_path.startswith("/__fwd__/"):
+                from aegisgate.core.gateway_network import client_facing_host
+                from aegisgate.core.gw_forwards import get as get_forward_rule, route_host
+
+                host = route_host(client_facing_host(request))
+                if host:
+                    forward_rule = get_forward_rule(host)
         is_forward_request = forward_rule is not None
         if is_forward_request:
             # Rides into the audit record (security_boundary) so a forwarded
@@ -1351,28 +1338,28 @@ async def security_boundary_middleware(request: Request, call_next):
 
         cached_body: bytes | None = None
         content_length_header = request.headers.get("content-length", "").strip()
-        if (
-            effective_max_body_bytes > 0
-            and method in {"POST", "PUT", "PATCH"}
-            and content_length_header
-        ):
+        if effective_max_body_bytes > 0:
             try:
-                content_length = int(content_length_header)
-            except ValueError:
+                declared_length = declared_content_length(request)
+            except RequestBodyLimitError:
+                boundary["rejected_reason"] = "invalid_content_length"
                 logger.warning(
                     "boundary reject invalid content-length path=%s", request.url.path
                 )
-                return await finish_drain("invalid_content_length", 400)
-            if content_length > effective_max_body_bytes:
+                return finish(
+                    _blocked_response(status_code=400, reason="invalid_content_length")
+                )
+            if declared_length is not None and declared_length > effective_max_body_bytes:
+                boundary["rejected_reason"] = "request_body_too_large"
                 logger.warning(
                     "boundary reject oversize request content_length=%s max=%s path=%s",
-                    content_length,
+                    declared_length,
                     effective_max_body_bytes,
                     request.url.path,
                 )
-                return await finish_drain("request_body_too_large", 413)
-            boundary["request_body_size"] = content_length
-        elif effective_max_body_bytes > 0 and method in {"POST", "PUT", "PATCH"}:
+                return finish(
+                    _blocked_response(status_code=413, reason="request_body_too_large")
+                )
             cached_body, request_size, exceeded = await _read_request_body_limited(
                 request,
                 max_bytes=effective_max_body_bytes,
@@ -1389,6 +1376,17 @@ async def security_boundary_middleware(request: Request, call_next):
                 return finish(
                     _blocked_response(status_code=413, reason="request_body_too_large")
                 )
+        elif content_length_header:
+            try:
+                declared_length = declared_content_length(request)
+            except RequestBodyLimitError:
+                logger.warning(
+                    "boundary reject invalid content-length path=%s", request.url.path
+                )
+                return finish(
+                    _blocked_response(status_code=400, reason="invalid_content_length")
+                )
+            boundary["request_body_size"] = declared_length or 0
 
         if settings.enable_request_hmac_auth:
             secret = settings.request_hmac_secret

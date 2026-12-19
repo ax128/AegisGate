@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
@@ -253,11 +254,17 @@ async def test_v2_proxy_does_not_forward_console_session_cookie(
         status_code = 200
         headers = {"content-type": "application/json"}
         content = b'{"ok":true}'
+        request = None
+        extensions: dict[str, Any] = {}
+
+        async def aiter_bytes(self):
+            yield self.content
 
     class _FakeClient:
-        async def request(self, **kwargs: Any) -> _Upstream:
+        @asynccontextmanager
+        async def stream(self, _method: str, _url: str, **kwargs: Any):
             captured["headers"] = dict(kwargs.get("headers") or {})
-            return _Upstream()
+            yield _Upstream()
 
     async def fake_get_v2_async_client() -> _FakeClient:
         return _FakeClient()

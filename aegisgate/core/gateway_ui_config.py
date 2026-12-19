@@ -365,6 +365,8 @@ _UI_CONFIG_FIELDS: tuple[dict[str, object], ...] = (
        "v2", "限额", min=0),
     _f("AEGIS_V2_SSE_FILTER_PROBE_MAX_CHARS", "v2_sse_filter_probe_max_chars", "v2 SSE 探测字符上限", "int",
        "v2", "限额", min=0),
+    _f("AEGIS_V2_POOL_TIMEOUT_SECONDS", "v2_pool_timeout_seconds", "v2 连接池等待上限（秒）", "float",
+       "v2", "限额", min=0.1, max=60.0),
 
     # ---- console ----
     _f("AEGIS_LOCAL_UI_SESSION_TTL_SECONDS", "local_ui_session_ttl_seconds", "会话有效期（秒）", "int",

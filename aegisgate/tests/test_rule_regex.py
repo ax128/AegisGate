@@ -130,7 +130,9 @@ def test_wrapped_rules_agree_on_hit_and_start() -> None:
                 sample = rng.choice([" ", "", "\n"]).join(tokens)
                 raw = original.search(sample)
                 got = guarded.search(sample)
-                if bool(raw) != bool(got) or (raw is not None and raw.start() != got.start()):
+                if bool(raw) != bool(got) or (
+                    raw is not None and got is not None and raw.start() != got.start()
+                ):
                     mismatches.append(
                         f"{label} flags={flags} sample={sample[:120]!r} "
                         f"raw={bool(raw)} guarded={bool(got)} "
@@ -155,9 +157,10 @@ def _dense_budget_seconds(label: str, guarded: object) -> float:
     """
     if isinstance(guarded, GapGuardedPattern):
         return _BUDGET_SECONDS
-    if "exfil_chain_" in label or "exfil_persist_" in label:
-        return 0.4
-    return _BUDGET_SECONDS
+    # Plain ``re.Pattern`` rules are intentionally outside the linear wrapper's
+    # contract. Keep a generous smoke ceiling for them; the dedicated ReDoS
+    # tests cover catastrophic backtracking separately.
+    return 0.4
 
 
 @pytest.mark.timeout(180, method="thread")
