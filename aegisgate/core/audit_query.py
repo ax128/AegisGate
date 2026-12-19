@@ -101,6 +101,38 @@ def _as_float(value: object) -> float | None:
         return None
 
 
+def canonical_event_name(event: object) -> str:
+    from aegisgate.core.ui_control_audit import LEGACY_EVENT_MAP
+
+    name = str(event or "")
+    return LEGACY_EVENT_MAP.get(name, name)
+
+
+def _event_matches(record: dict[str, Any], prefix: str) -> bool:
+    event = str(record.get("event", ""))
+    canonical = canonical_event_name(event)
+    legacy = str(record.get("legacy_event", ""))
+    return (
+        event.startswith(prefix)
+        or canonical.startswith(prefix)
+        or (legacy and legacy.startswith(prefix))
+    )
+
+
+def public_audit_record(record: dict[str, Any]) -> dict[str, Any]:
+    from aegisgate.util.safe_logging import safe_path_for_log
+
+    public = dict(record)
+    if "route" in public:
+        public["route"] = safe_path_for_log(public.get("route"))
+    event = str(public.get("event") or "")
+    canonical = canonical_event_name(event)
+    if canonical and canonical != event:
+        public["canonical_event"] = canonical
+        public.setdefault("legacy_event", event)
+    return public
+
+
 def matches(record: dict[str, Any], criteria: AuditFilter, raw_line: str) -> bool:
     """Return whether *record* satisfies every set field of *criteria*."""
     if criteria.request_id and str(record.get("request_id", "")) != criteria.request_id:
@@ -136,7 +168,7 @@ def matches(record: dict[str, Any], criteria: AuditFilter, raw_line: str) -> boo
         if not isinstance(tags, list) or criteria.tag not in {str(t) for t in tags}:
             return False
 
-    if criteria.event and not str(record.get("event", "")).startswith(criteria.event):
+    if criteria.event and not _event_matches(record, criteria.event):
         return False
 
     if criteria.text and criteria.text.lower() not in raw_line.lower():
@@ -224,8 +256,9 @@ def query_log(
             result.malformed_lines += 1
             continue
         if matches(record, criteria, raw_line):
-            record["_offset"] = offset
-            result.items.append(record)
+            public = public_audit_record(record)
+            public["_offset"] = offset
+            result.items.append(public)
             if len(result.items) >= limit:
                 result.next_cursor = offset
                 return result
@@ -302,7 +335,8 @@ def summarize_log(
             if value:
                 dispositions[f"{key}:{value}"] = dispositions.get(f"{key}:{value}", 0) + 1
 
-        route = str(record.get("route") or record.get("event") or "")
+        public = public_audit_record(record)
+        route = str(public.get("route") or public.get("event") or "")
         if route:
             routes[route] = routes.get(route, 0) + 1
 

@@ -49,6 +49,9 @@ config/gw_forwards.json
 config/.gw_forwards.json.hosts
 config/.admin_initialized
 config/stats.json
+config/ui_config_history.jsonl
+config/ui_config_snapshots/
+config/.ui_keys/
 *.key
 
 # Local config secrets

@@ -16,37 +16,42 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 
 ### Added（配置历史与安全回滚）
 
-- 配置历史只保存字段名、类型、来源、状态和随机版本号；回滚快照加密保存，密钥不与历史/审计文件同目录。
-- `GET /__ui__/api/config/history` 与 `POST /__ui__/api/config/rollback` 复用阶段 0 的锁、ETag、reload 和 degraded 语义。未引入 journal 崩溃恢复。
+- 配置历史只保存字段名、类型、来源、状态和随机版本号；回滚快照加密保存，密钥放在配置卷的 `.ui_keys/`，不与历史/审计文件同目录。
+- `GET /__ui__/api/config/history` 与 `POST /__ui__/api/config/rollback` 复用阶段 0 的锁、ETag、reload 和 degraded 语义。回滚会重做来源冲突和候选校验，启动项返回 `pending_restart`。未引入 journal 崩溃恢复。
+- 控制台提供配置历史列表和回滚确认。
 
 ### Changed（配置字段体验）
 
-- 配置页显示来源、生效值、待生效值和单位格式；高风险开关和保存前 diff 需要确认。保存后展示逐字段生效结果。
+- 配置页显示来源、生效值、待生效值和单位格式；高风险开关和保存前 diff 需要确认。保存后展示逐字段生效结果。保存预览不回显敏感值或掩码 URL。
 
 ### Added（低基数统计）
 
 - `stats.json` 增加 schema version 2 和封闭枚举聚合；旧五项 totals 保持兼容。
 - 新增 `/__ui__/api/observability/summary|timeseries|facets`，窗口和 bucket 使用固定枚举。P95 仅为 bucket 估算。Token 路径标签仍为 `token_v1` / `token_v2`。
+- closed 统计按小时落桶后再按窗口聚合；无效 Token 早退也会记入 closed 统计。控制台统计页展示 24 小时摘要。
 
 ### Added（运行态概览）
 
 - `/ready` 与 `GET /__ui__/api/overview` 共用同一套 readiness 快照。overview 只返回安全摘要、配置/规则 generation 和固定数量告警，不回显 Token、DSN 或异常原文。
+- 控制台概览页读取 `/__ui__/api/overview`，展示就绪状态、配置/规则代数和固定数量告警。
 
 ### Added（WebUI 阶段 0 smoke）
 
-- 增加阶段 0 控制台 smoke：登录、CSRF、配置保存、ETag 冲突、`source_conflict`、掩码字段保持、需重启提示和退出登录。CI 无浏览器，因此用与控制台相同的 HTTP 会话加前端钩子断言作为替代。
+- 增加阶段 0 控制台 smoke：登录、CSRF、配置保存、ETag 冲突、`source_conflict`、掩码字段保持、显式清除、配置目录提示、需重启提示和退出登录。CI 无浏览器，因此用与控制台相同的 HTTP 会话加前端钩子断言作为替代。
 
 ### Fixed（WebUI 敏感展示与控制面审计）
 
 - 配置 JSON 对 URL/DSN 去掉 userinfo 并掩码 query value；掩码展示值不会回写 `.env`。
 - Token 更新/删除新增请求体接口，路径保持在 `/__ui__/api/tokens`；旧 raw-token 路径仅作兼容层，日志与访问日志脱敏原始 path。
 - Token、Compose、清空统计及既有控制面写操作写入版本化审计事件。观测标签仍为 `token_v1` / `token_v2`。
+- 控制面审计和审计查询对 Token 兼容路径脱敏；URL 字段支持显式清除，空值仍表示保持。查询层把旧事件名映射到 `ui.<resource>.<operation>`。
 
 ### Changed（WebUI 配置来源与保存事务）
 
 - 启动和热更新统一为进程环境变量 > `.env` > 默认值；`.env` 路径改由 `config_dir()` 解析。
 - 控制台配置保存改为锁内 ETag 校验、严格 Boolean 解析、按变更字段提交；进程环境覆盖字段返回 `source_conflict` 且不写盘。
 - `reload_settings()` 返回结构化结果；热更新失败会恢复原文件字节和权限，无法证明恢复时返回 `degraded`。
+- 配置读取响应返回当前 `config_dir` / `env_path`；配置保存失败也会写入控制面审计，并带 `control_request_id` 与 `session_fingerprint`。
 
 ### Added（WebUI 阶段 0 契约冻结）
 

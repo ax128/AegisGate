@@ -95,6 +95,7 @@ class StatsCollector:
         self._totals = dict(_EMPTY_BUCKET)
         self._hourly: dict[str, dict[str, int]] = defaultdict(lambda: dict(_EMPTY_BUCKET))
         self._closed = self._empty_closed()
+        self._closed_hourly: dict[str, dict[str, Any]] = {}
         self._since: str = datetime.now(timezone.utc).isoformat()
         self._record_count = 0
         self._persist_path = _resolve_stats_path()
@@ -137,6 +138,15 @@ class StatsCollector:
                 saved_closed = raw.get("closed")
                 if isinstance(saved_closed, dict):
                     self._restore_closed(saved_closed)
+                saved_closed_hourly = raw.get("closed_hourly")
+                if isinstance(saved_closed_hourly, dict):
+                    for hour_key, bucket in saved_closed_hourly.items():
+                        if isinstance(bucket, dict):
+                            self._closed_hourly[str(hour_key)] = self._restore_closed_bucket(bucket)
+                if not self._closed_hourly and int(self._closed.get("requests") or 0):
+                    self._closed_hourly[_hour_key(datetime.now(timezone.utc))] = self._copy_closed(
+                        self._closed
+                    )
                 self._prune()
                 logger.info("stats loaded from %s totals.requests=%d", candidate, self._totals.get("requests", 0))
                 return
@@ -171,13 +181,9 @@ class StatsCollector:
             "since": self._since,
             "totals": dict(self._totals),
             "hourly": {k: dict(v) for k, v in self._hourly.items()},
-            "closed": {
-                "requests": self._closed["requests"],
-                "route_group": dict(self._closed["route_group"]),
-                "status_class": dict(self._closed["status_class"]),
-                "disposition": dict(self._closed["disposition"]),
-                "error_code": dict(self._closed["error_code"]),
-                "latency_buckets": dict(self._closed["latency_buckets"]),
+            "closed": self._copy_closed(self._closed),
+            "closed_hourly": {
+                hour: self._copy_closed(bucket) for hour, bucket in self._closed_hourly.items()
             },
         }
 
@@ -311,14 +317,7 @@ class StatsCollector:
         daily = [{"date": k, **v} for k, v in sorted(daily_agg.items())]
 
         with self._lock:
-            closed = {
-                "requests": self._closed["requests"],
-                "route_group": dict(self._closed["route_group"]),
-                "status_class": dict(self._closed["status_class"]),
-                "disposition": dict(self._closed["disposition"]),
-                "error_code": dict(self._closed["error_code"]),
-                "latency_buckets": dict(self._closed["latency_buckets"]),
-            }
+            closed = self._copy_closed(self._closed)
         return {
             "schema_version": _STATS_SCHEMA_VERSION,
             "since": self._since,
@@ -334,6 +333,7 @@ class StatsCollector:
             self._totals = dict(_EMPTY_BUCKET)
             self._hourly = defaultdict(lambda: dict(_EMPTY_BUCKET))
             self._closed = self._empty_closed()
+            self._closed_hourly = {}
             self._since = datetime.now(timezone.utc).isoformat()
             self._record_count = 0
         # delete the persistence files
@@ -369,9 +369,22 @@ class StatsCollector:
         stale = [k for k in self._hourly if k < cutoff]
         for k in stale:
             del self._hourly[k]
+        stale_closed = [k for k in self._closed_hourly if k < cutoff]
+        for k in stale_closed:
+            del self._closed_hourly[k]
 
 
-    def _restore_closed(self, saved: dict[str, Any]) -> None:
+    def _copy_closed(self, closed: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "requests": int(closed.get("requests") or 0),
+            "route_group": dict(closed.get("route_group") or {}),
+            "status_class": dict(closed.get("status_class") or {}),
+            "disposition": dict(closed.get("disposition") or {}),
+            "error_code": dict(closed.get("error_code") or {}),
+            "latency_buckets": dict(closed.get("latency_buckets") or {}),
+        }
+
+    def _restore_closed_bucket(self, saved: dict[str, Any]) -> dict[str, Any]:
         restored = self._empty_closed()
         if isinstance(saved.get("requests"), (int, float)):
             restored["requests"] = int(saved["requests"])
@@ -392,15 +405,42 @@ class StatsCollector:
             for name, value in latency.items():
                 if name in restored["latency_buckets"] and isinstance(value, (int, float)):
                     restored["latency_buckets"][name] = int(value)
-        self._closed = restored
+        return restored
 
-    def _bump_closed(self, dimension: str, key: str, allowed: frozenset[str]) -> None:
+    def _restore_closed(self, saved: dict[str, Any]) -> None:
+        self._closed = self._restore_closed_bucket(saved)
+
+    def _bump_closed_bucket(
+        self, closed: dict[str, Any], dimension: str, key: str, allowed: frozenset[str]
+    ) -> None:
         if key not in allowed:
             return
-        bucket = self._closed[dimension]
+        bucket = closed[dimension]
         if key not in bucket and len(bucket) >= _MAX_DIMENSION_KEYS:
             return
         bucket[key] = int(bucket.get(key, 0)) + 1
+
+    def _bump_closed(self, dimension: str, key: str, allowed: frozenset[str]) -> None:
+        self._bump_closed_bucket(self._closed, dimension, key, allowed)
+
+    def _window_closed_unlocked(self, window: str) -> dict[str, Any]:
+        hours = WINDOWS[window]
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+        cutoff_key = _hour_key(cutoff)
+        aggregated = self._empty_closed()
+        for hour_key, bucket in self._closed_hourly.items():
+            if hour_key < cutoff_key:
+                continue
+            aggregated["requests"] += int(bucket.get("requests") or 0)
+            for dimension in ("route_group", "status_class", "disposition", "error_code"):
+                for name, value in (bucket.get(dimension) or {}).items():
+                    aggregated[dimension][name] = int(aggregated[dimension].get(name, 0)) + int(value)
+            for name, value in (bucket.get("latency_buckets") or {}).items():
+                if name in aggregated["latency_buckets"]:
+                    aggregated["latency_buckets"][name] = (
+                        int(aggregated["latency_buckets"].get(name, 0)) + int(value)
+                    )
+        return aggregated
 
     def observe_closed(
         self,
@@ -427,15 +467,19 @@ class StatsCollector:
                 bucket_name = str(bound)
                 break
         persist_payload: dict[str, Any] | None = None
+        hour = _hour_key(datetime.now(timezone.utc))
         with self._lock:
-            self._closed["requests"] += 1
-            self._bump_closed("route_group", route_group, ROUTE_GROUPS)
-            self._bump_closed("status_class", status_class, STATUS_CLASSES)
-            self._bump_closed("disposition", disposition, DISPOSITIONS)
-            self._bump_closed("error_code", error_code or "none", ERROR_CODES)
-            self._closed["latency_buckets"][bucket_name] = (
-                int(self._closed["latency_buckets"].get(bucket_name, 0)) + 1
-            )
+            hourly_closed = self._closed_hourly.setdefault(hour, self._empty_closed())
+            for target in (self._closed, hourly_closed):
+                target["requests"] += 1
+                self._bump_closed_bucket(target, "route_group", route_group, ROUTE_GROUPS)
+                self._bump_closed_bucket(target, "status_class", status_class, STATUS_CLASSES)
+                self._bump_closed_bucket(target, "disposition", disposition, DISPOSITIONS)
+                self._bump_closed_bucket(target, "error_code", error_code or "none", ERROR_CODES)
+                target["latency_buckets"][bucket_name] = (
+                    int(target["latency_buckets"].get(bucket_name, 0)) + 1
+                )
+            self._prune()
             self._record_count += 1
             if self._record_count >= _PERSIST_INTERVAL:
                 self._record_count = 0
@@ -448,7 +492,8 @@ class StatsCollector:
         if hours is None:
             raise ValueError("invalid_window")
         snap = self.snapshot()
-        closed = snap["closed"]
+        with self._lock:
+            closed = self._window_closed_unlocked(window)
         total = int(closed.get("requests") or 0)
         buckets = closed.get("latency_buckets") or {}
         seen = 0
@@ -473,6 +518,30 @@ class StatsCollector:
             "p95_latency_bucket_ms": p95,
             "p95_note": "bucket estimate",
             "legacy_totals": snap["totals"],
+        }
+
+    def series(self, window: str, bucket: str) -> dict[str, Any]:
+        hours = WINDOWS.get(window)
+        if hours is None:
+            raise ValueError("invalid_window")
+        if bucket not in {"1h", "1d"}:
+            raise ValueError("invalid_bucket")
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+        snap = self.snapshot()
+        if bucket == "1h":
+            cutoff_key = _hour_key(cutoff)
+            items = [row for row in snap["hourly"] if str(row.get("hour") or "") >= cutoff_key]
+        else:
+            cutoff_day = cutoff.strftime("%Y-%m-%d")
+            items = [row for row in snap["daily"] if str(row.get("date") or "") >= cutoff_day]
+        if len(items) > 168:
+            items = items[-168:]
+        return {
+            "window": window,
+            "bucket": bucket,
+            "complete": window != "15m",
+            "completeness": "hourly_estimate" if window == "15m" else "window",
+            "items": items,
         }
 
 
@@ -505,6 +574,10 @@ def observe_closed(**kwargs: Any) -> None:
 
 def summary(window: str) -> dict[str, Any]:
     return _collector.summary(window)
+
+
+def series(window: str, bucket: str) -> dict[str, Any]:
+    return _collector.series(window, bucket)
 
 
 def route_group_for_label(route_label: str) -> str | None:

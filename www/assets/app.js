@@ -554,9 +554,28 @@ function createInputField(item, card) {
   }
   // Numbers stay strings here; the server coerces and range-checks them.
   const read = () => input.value;
-  input.addEventListener("input", () => updateFieldValue(item.field, read(), card));
+  input.addEventListener("input", () => {
+    delete card.dataset.clearUrl;
+    updateFieldValue(item.field, read(), card);
+  });
   input.addEventListener("change", () => updateFieldValue(item.field, read(), card));
-  return input;
+  if (!(item.value_masked && item.has_value && !item.blocked_by_environment)) {
+    return input;
+  }
+  const wrap = document.createElement("div");
+  wrap.className = "field-input-row";
+  wrap.appendChild(input);
+  const clearBtn = document.createElement("button");
+  clearBtn.type = "button";
+  clearBtn.className = "btn-sm-ghost";
+  clearBtn.textContent = "清除";
+  clearBtn.addEventListener("click", () => {
+    card.dataset.clearUrl = "1";
+    input.value = "";
+    markDirty(item.field, card);
+  });
+  wrap.appendChild(clearBtn);
+  return wrap;
 }
 
 function buildFieldCard(item) {
@@ -755,6 +774,18 @@ function renderConfig(payload) {
 
   const navHost = document.getElementById("config-nav");
   const panelHost = document.getElementById("config-panels");
+  const dirNote = document.getElementById("config-dir-note");
+  if (dirNote) {
+    const envPath = Array.isArray(payload) ? "" : String(payload.env_path || "");
+    const configDir = Array.isArray(payload) ? "" : String(payload.config_dir || "");
+    if (envPath || configDir) {
+      dirNote.hidden = false;
+      dirNote.textContent = `当前配置目录 ${configDir || "—"}，读写 ${envPath || "—"}。AEGIS_CONFIG_DIR 未设置时使用 <cwd>/config。`;
+    } else {
+      dirNote.hidden = true;
+      dirNote.textContent = "";
+    }
+  }
   if (!panelHost) return;
   // Every save rebuilt all eight panels, which silently threw away whatever the
   // user had typed into the search boxes and jumped the page back up.
@@ -845,6 +876,11 @@ function collectSectionValues(section) {
   configState.filter((item) => item.section === section).forEach((item) => {
     if (!dirtyFields.has(item.field) || item.blocked_by_environment) return;
     if (item.sensitive || item.value_masked) {
+      const card = document.getElementById(`card-${item.field}`);
+      if (card && card.dataset.clearUrl === "1") {
+        values[item.field] = { clear: true };
+        return;
+      }
       const input = document.getElementById(fieldId(item));
       const typed = input ? input.value.trim() : "";
       if (typed) values[item.field] = typed;
@@ -866,7 +902,12 @@ async function saveSection(section, statusId) {
       return;
     }
     const preview = Object.entries(values)
-      .map(([field, value]) => `${field}=${String(value)}`)
+      .map(([field, value]) => {
+        const item = findField(field) || {};
+        if (value && typeof value === "object" && value.clear) return `${field}=清除`;
+        if (item.sensitive || item.value_masked) return `${field}=已更新`;
+        return `${field}=${String(value)}`;
+      })
       .join("；");
     const confirmed = await AegisUI.confirm({
       title: "确认保存变更",
@@ -911,6 +952,13 @@ async function saveSection(section, statusId) {
     // and reset the docs panel to its first document mid-read.
     await refreshOverview();
   } catch (error) {
+    const degraded = error.payload && error.payload.status === "degraded";
+    if (degraded) {
+      const txn = error.payload.transaction_id || "";
+      setStatus(statusId, `配置事务降级，请记录 ${txn}`, true);
+      AegisUI.toast(`配置未能确认恢复，transaction_id=${txn}`, "warn", { timeout: 10000 });
+      return;
+    }
     if (error.code === "source_conflict") {
       setStatus(statusId, "部分字段被进程环境覆盖，本次未写入", true);
       AegisUI.toast(describeWriteError(error, "保存失败"), "warn", { timeout: 8000 });
@@ -1048,13 +1096,110 @@ async function refreshOverview() {
   if (output) output.textContent = JSON.stringify(data, null, 2);
   bootstrapState = data;
   renderOnboarding();
+  try {
+    const overview = await fetchJson("/__ui__/api/overview");
+    renderRuntimeOverview(overview);
+  } catch (_error) {
+    const runtime = document.getElementById("overview-runtime");
+    if (runtime) runtime.hidden = true;
+  }
   return data;
+}
+
+function renderRuntimeOverview(overview) {
+  const runtime = document.getElementById("overview-runtime");
+  const alertsHost = document.getElementById("overview-alerts");
+  if (!runtime) return;
+  const readiness = overview.readiness || {};
+  const configState = overview.config_state || {};
+  const ruleState = overview.rule_state || {};
+  runtime.hidden = false;
+  runtime.textContent =
+    `就绪 ${readiness.status || "unknown"} · 配置代数 ${configState.generation ?? 0}` +
+    ` · 待生效 ${configState.pending ?? 0} · 规则代数 ${ruleState.generation ?? 0}` +
+    ` · 规则加载 ${ruleState.load || "unknown"}`;
+  if (!alertsHost) return;
+  const alerts = Array.isArray(overview.alerts) ? overview.alerts : [];
+  if (!alerts.length) {
+    alertsHost.hidden = true;
+    alertsHost.innerHTML = "";
+    return;
+  }
+  alertsHost.hidden = false;
+  alertsHost.innerHTML = alerts
+    .map((item) => `<li>${escapeHtml(item.severity || "warning")} · ${escapeHtml(item.code || "")}</li>`)
+    .join("");
 }
 
 async function loadConfigPanels() {
   const configData = await fetchJson("/__ui__/api/config", { resource: "config" });
   renderConfig(configData);
+  await loadConfigHistory();
 }
+
+async function loadConfigHistory() {
+  const host = document.getElementById("config-history-list");
+  if (!host) return;
+  try {
+    const data = await fetchJson("/__ui__/api/config/history");
+    const items = Array.isArray(data.items) ? data.items : [];
+    if (!items.length) {
+      host.textContent = "暂无配置历史。";
+      return;
+    }
+    host.innerHTML = items
+      .map((item) => {
+        const fields = (item.fields || []).map((field) => field.field).join("、") || "无字段摘要";
+        return (
+          `<div class="config-history-item">` +
+          `<strong>${escapeHtml(item.ts || "")}</strong> · ${escapeHtml(item.status || "")}` +
+          ` · ${escapeHtml(fields)}` +
+          ` <button type="button" class="btn-sm-ghost" data-rollback-version="${escapeHtml(item.version || "")}">回滚到此次变更前</button>` +
+          `</div>`
+        );
+      })
+      .join("");
+  } catch (error) {
+    host.textContent = describeWriteError(error, "配置历史加载失败");
+  }
+}
+
+document.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-rollback-version]");
+  if (!button) return;
+  const version = button.dataset.rollbackVersion;
+  const ok = await AegisUI.confirm({
+    title: "确认回滚配置",
+    message: "将恢复该次变更前的配置文件，并重新执行来源冲突和启动项校验。",
+    detail: `版本 ${version}`,
+    confirmLabel: "回滚",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    const data = await fetchJson("/__ui__/api/config/rollback", {
+      method: "POST",
+      resource: "config",
+      headers: {
+        "Content-Type": "application/json",
+        "x-aegis-ui-csrf": uiCsrfToken,
+      },
+      body: JSON.stringify({ version }),
+    });
+    if (data.status === "pending_restart") {
+      AegisUI.toast("已回滚到磁盘，其中部分字段需重启后生效", "warn", { timeout: 8000 });
+    } else {
+      AegisUI.toast("配置已回滚", "ok");
+    }
+    await loadConfigPanels();
+  } catch (error) {
+    if (error.payload && error.payload.status === "degraded") {
+      AegisUI.toast(`回滚未能确认恢复，transaction_id=${error.payload.transaction_id || version}`, "warn", { timeout: 10000 });
+      return;
+    }
+    AegisUI.toast(describeWriteError(error, "回滚失败"), "err");
+  }
+});
 
 // Overview status plus the config payload. The payload is one request and it
 // builds the sidebar entries the overview's field links point at, so the first
@@ -3132,6 +3277,14 @@ async function loadStats() {
   showSkeleton(tbody, 6);
   try {
     var data = await fetchJson("/__ui__/api/stats");
+    var summary = await fetchJson("/__ui__/api/observability/summary?window=24h");
+    var windowNote = document.getElementById("stats-window-note");
+    if (windowNote) {
+      windowNote.hidden = false;
+      windowNote.textContent =
+        `近 24 小时 closed 请求 ${summary.requests || 0} · P95 ${summary.p95_latency_bucket_ms || "—"} ms` +
+        `（${summary.p95_note || "bucket estimate"}） · 完整性 ${summary.completeness || "window"}`;
+    }
     var t = data.totals || {};
     document.getElementById("stats-total-requests").textContent = (t.requests || 0).toLocaleString();
     document.getElementById("stats-total-redactions").textContent = (t.redactions || 0).toLocaleString();

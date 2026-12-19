@@ -42,8 +42,16 @@ def _snapshot_dir() -> Path:
     return _history_root() / _SNAPSHOT_DIR_NAME
 
 
+def _key_dir() -> Path:
+    # Persist on the config volume, but not beside history or audit files.
+    return _history_root() / ".ui_keys"
+
+
 def _key_path() -> Path:
-    # Keep the snapshot key out of the history/audit directory.
+    return _key_dir() / "config_history.key"
+
+
+def _legacy_key_path() -> Path:
     return (Path.cwd() / ".cache" / "aegisgate" / "config_history.key").resolve()
 
 
@@ -51,7 +59,14 @@ def _load_or_create_key() -> bytes:
     path = _key_path()
     if path.is_file():
         return path.read_bytes().strip()
+    legacy = _legacy_key_path()
     path.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o700)
+    if legacy.is_file():
+        key = legacy.read_bytes().strip()
+        path.write_bytes(key)
+        os.chmod(path, 0o600)
+        return key
     key = Fernet.generate_key()
     path.write_bytes(key)
     os.chmod(path, 0o600)
@@ -64,6 +79,10 @@ def _fernet() -> Fernet:
 
 def _write_private(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        logger.warning("config history directory chmod failed path=%s", path.parent)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_bytes(data)
     os.chmod(tmp, 0o600)
@@ -213,22 +232,6 @@ def rollback_to_version(
 
     field_map = _ui_config_field_map()
     env_to_field = {str(meta["env"]): name for name, meta in field_map.items()}
-    target_values = parse_env_file_bytes(snapshot)
-    current_values = parse_env_file(current_env_path())
-    changed_fields = []
-    for env_name, field_name in env_to_field.items():
-        if target_values.get(env_name) != current_values.get(env_name):
-            changed_fields.append(field_name)
-    blocked = {name: True for name in changed_fields if blocked_by_environment(name)}
-    if blocked:
-        return {
-            "ok": False,
-            "status": "source_conflict",
-            "commit_state": "none",
-            "error": "source_conflict",
-            "blocked_by_environment": blocked,
-            "http_status": 409,
-        }
 
     with _CONFIG_LOCK:
         path = current_env_path()
@@ -241,6 +244,32 @@ def rollback_to_version(
                 "error": "etag_mismatch" if if_match else "if_match_required",
                 "http_status": 409,
                 "old_etag": current_etag,
+            }
+        target_values = parse_env_file_bytes(snapshot)
+        current_values = parse_env_file(path)
+        changed_fields = []
+        for env_name, field_name in env_to_field.items():
+            if target_values.get(env_name) != current_values.get(env_name):
+                changed_fields.append(field_name)
+        blocked = {name: True for name in changed_fields if blocked_by_environment(name)}
+        if blocked:
+            return {
+                "ok": False,
+                "status": "source_conflict",
+                "commit_state": "none",
+                "error": "source_conflict",
+                "blocked_by_environment": blocked,
+                "http_status": 409,
+            }
+        candidate_error = _validate_snapshot(target_values, field_map)
+        if candidate_error:
+            return {
+                "ok": False,
+                "status": "rejected",
+                "commit_state": "none",
+                "error": "invalid_field_value",
+                "detail": candidate_error,
+                "http_status": 400,
             }
         original, mode = _snapshot_file(path)
         try:
@@ -257,15 +286,44 @@ def rollback_to_version(
             }
         reload_ok, components, error, restore_complete = _reload_outcome(reload_settings())
         if reload_ok:
+            from aegisgate.core.gateway_ui_config import _restart_required_fields
+            from aegisgate.core.runtime_status import bump_config_generation
+
+            restart_required = sorted(
+                name for name in changed_fields if name in _restart_required_fields()
+            )
+            status = "pending_restart" if restart_required else "applied"
+            commit_state = (
+                "disk_committed" if restart_required else "disk_and_runtime_committed"
+            )
+            new_etag = etag_for_file(path)
+            bump_config_generation(
+                {
+                    "status": status,
+                    "transaction_id": f"ui-rollback-{version}",
+                    "commit_state": commit_state,
+                }
+            )
+            try:
+                record_history(
+                    transaction_id=f"ui-rollback-{version}",
+                    etag=new_etag,
+                    previous_bytes=original,
+                    updated={name: True for name in changed_fields},
+                    status=status,
+                )
+            except Exception:
+                logger.warning("config rollback history record failed", exc_info=True)
             return {
                 "ok": True,
-                "status": "applied",
-                "commit_state": "disk_and_runtime_committed",
+                "status": status,
+                "commit_state": commit_state,
                 "http_status": 200,
                 "version": version,
                 "changed_fields": changed_fields,
+                "restart_required": restart_required,
                 "component_results": components,
-                "new_etag": etag_for_file(path),
+                "new_etag": new_etag,
             }
         restored = _restore_file(path, original, mode)
         runtime_ok, _, _, runtime_complete = _reload_outcome(reload_settings())
@@ -286,6 +344,32 @@ def rollback_to_version(
             "detail": error,
             "http_status": 503,
         }
+
+
+def _validate_snapshot(
+    target_values: dict[str, str],
+    field_map: dict[str, dict[str, object]],
+) -> str | None:
+    from aegisgate.config.settings import Settings, settings
+    from aegisgate.core.gateway_ui_config import _coerce_config_value
+
+    merged = {
+        field_name: getattr(settings, field_name) for field_name in Settings.model_fields
+    }
+    for env_name, field_name in (
+        (str(meta["env"]), name) for name, meta in field_map.items()
+    ):
+        if env_name not in target_values:
+            continue
+        try:
+            merged[field_name] = _coerce_config_value(field_map[field_name], target_values[env_name])
+        except ValueError:
+            return f"invalid value for {field_name}"
+    try:
+        Settings.model_validate(merged)
+    except Exception as exc:
+        return type(exc).__name__
+    return None
 
 
 def parse_env_file_bytes(payload: bytes) -> dict[str, str]:
