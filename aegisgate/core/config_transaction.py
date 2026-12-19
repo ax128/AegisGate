@@ -385,6 +385,7 @@ def run_config_transaction(
 
         original, mode = _snapshot_file(path)
         backup = None
+        previous_bytes = original
         try:
             backup = _write_backup(path, original, mode)
             _write_env_updates(env_updates)
@@ -430,6 +431,18 @@ def run_config_transaction(
                     "commit_state": commit_state,
                 }
             )
+            try:
+                from aegisgate.core.config_history import record_history
+
+                record_history(
+                    transaction_id=transaction_id,
+                    etag=new_etag,
+                    previous_bytes=previous_bytes,
+                    updated=safe_updated,
+                    status=status,
+                )
+            except Exception:
+                logger.warning("config history record failed", exc_info=True)
             return ConfigTransactionResult(
                 http_status=200,
                 ok=True,

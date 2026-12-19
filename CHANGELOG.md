@@ -9,6 +9,11 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 
 ## [Unreleased]
 
+### Added（配置历史与安全回滚）
+
+- 配置历史只保存字段名、类型、来源、状态和随机版本号；回滚快照加密保存，密钥不与历史/审计文件同目录。
+- `GET /__ui__/api/config/history` 与 `POST /__ui__/api/config/rollback` 复用阶段 0 的锁、ETag、reload 和 degraded 语义。未引入 journal 崩溃恢复。
+
 ### Changed（配置字段体验）
 
 - 配置页显示来源、生效值、待生效值和单位格式；高风险开关和保存前 diff 需要确认。保存后展示逐字段生效结果。
