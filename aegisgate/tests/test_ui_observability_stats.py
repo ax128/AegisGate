@@ -1,0 +1,89 @@
+"""Low-cardinality stats: closed enums, legacy totals, and window contracts."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from aegisgate.core import stats as stats_mod
+from aegisgate.core.gateway import _observability_route_label
+from aegisgate.core.stats import StatsCollector, route_group_for_label
+
+
+@pytest.fixture()
+def collector(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> StatsCollector:
+    persist = tmp_path / "stats.json"
+    monkeypatch.setattr(stats_mod, "_STATS_FILE", persist)
+    monkeypatch.setattr(stats_mod, "_STATS_FALLBACK", tmp_path / "stats-fallback.json")
+    item = StatsCollector()
+    item._persist_path = persist
+    item._persist_atexit_registered = True
+    return item
+
+
+def test_legacy_snapshot_fields_remain(collector: StatsCollector) -> None:
+    snap = collector.snapshot()
+    assert set(snap["totals"]) >= {
+        "requests",
+        "redactions",
+        "dangerous_replaced",
+        "blocked",
+        "passthrough",
+    }
+    assert snap["schema_version"] == 2
+
+
+def test_closed_observe_rejects_high_cardinality_keys(collector: StatsCollector) -> None:
+    collector.observe_closed(
+        route_group="v1_chat",
+        status_code=200,
+        latency_seconds=0.02,
+        disposition="allow",
+        error_code="none",
+    )
+    collector.observe_closed(
+        route_group="tenant-raw-value",
+        status_code=200,
+        latency_seconds=0.02,
+    )
+    closed = collector.snapshot()["closed"]
+    assert closed["route_group"]["v1_chat"] == 1
+    assert "tenant-raw-value" not in closed["route_group"]
+    assert "request_id" not in str(closed)
+
+
+def test_summary_marks_p95_as_bucket_estimate(collector: StatsCollector) -> None:
+    collector.observe_closed(
+        route_group="v2", status_code=503, latency_seconds=1.2, error_code="upstream_error"
+    )
+    summary = collector.summary("15m")
+    assert summary["p95_note"] == "bucket estimate"
+    assert summary["complete"] is False
+    assert collector.summary("24h")["complete"] is True
+
+
+def test_token_route_labels_stay_closed() -> None:
+    assert _observability_route_label("/v1/__gw__/t/secret/chat") == "token_v1"
+    assert _observability_route_label("/v2/__gw__/t/secret/proxy") == "token_v2"
+    assert route_group_for_label("token_v1") == "v1_generic"
+    assert route_group_for_label("token_v2") == "v2"
+
+
+def test_observability_api_rejects_unknown_window() -> None:
+    from aegisgate.core import gateway_ui_routes
+
+    app = FastAPI()
+    gateway_ui_routes.register_ui_routes(app)
+    with TestClient(app) as client:
+        bad = client.get("/__ui__/api/observability/summary?window=3m")
+        assert bad.status_code == 400
+        ok = client.get("/__ui__/api/observability/summary?window=1h")
+        assert ok.status_code == 200
+        assert ok.json()["p95_note"] == "bucket estimate"
+        facets = client.get("/__ui__/api/observability/facets?window=24h")
+        assert facets.status_code == 200
+        series = client.get("/__ui__/api/observability/timeseries?window=24h&bucket=1h")
+        assert series.status_code == 200
