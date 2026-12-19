@@ -15,6 +15,7 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 - 控制台配置保存改为锁内 ETag 校验、严格 Boolean 解析、按变更字段提交；进程环境覆盖字段返回 `source_conflict` 且不写盘。
 - `reload_settings()` 返回结构化结果；热更新失败会恢复原文件字节和权限，无法证明恢复时返回 `degraded`。
 - 配置读取响应返回当前 `config_dir` / `env_path`；配置保存失败也会写入控制面审计，并带 `control_request_id` 与 `session_fingerprint`。
+- 配置事务增加跨进程文件锁；`reload_settings()` 无结构化结果时按失败处理；下次保存会清理残留事务备份。
 
 ### Added（WebUI 阶段 0 契约冻结）
 
