@@ -690,6 +690,8 @@ class TestAudit:
         ).status_code == 201
         event = _AUDIT[-1]
         assert event["event"] in {"ui_rule_added", "ui.rule.update"}
+        assert event["operation"] == "add"
+        assert event["legacy_event"] == "ui_rule_added"
         assert event["rule_id"] == "AUDITED"
         assert event["section"] == "redaction.pii_patterns"
         assert event["result"] == "ok"
