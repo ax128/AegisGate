@@ -14,6 +14,7 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 - `stats.json` 增加 schema version 2 和封闭枚举聚合；旧五项 totals 保持兼容。
 - 新增 `/__ui__/api/observability/summary|timeseries|facets`，窗口和 bucket 使用固定枚举。P95 仅为 bucket 估算。Token 路径标签仍为 `token_v1` / `token_v2`。
 - closed 统计按小时落桶后再按窗口聚合；无效 Token 早退也会记入 closed 统计。控制台统计页展示 24 小时摘要。
+- closed disposition 使用请求完成点的 allow/sanitize/block/pass/review，而不只按 HTTP 状态码归类。
 
 ### Added（运行态概览）
 
