@@ -173,11 +173,13 @@ def test_keyword_dense_rules_stay_within_budget() -> None:
             budget = _dense_budget_seconds(label, guarded)
             for text in _dense_texts(pattern):
                 signal.alarm(2)
-                started = time.perf_counter()
+                # Measure CPU time rather than wall time so a busy CI runner cannot
+                # turn scheduler delay into a false ReDoS regression.
+                started = time.process_time()
                 try:
                     guarded.search(text)
                     list(guarded.finditer(text))
-                    elapsed = time.perf_counter() - started
+                    elapsed = time.process_time() - started
                 except _SearchTimeout:
                     pytest.fail(f"{label} exceeded 2s on a {len(text)} char keyword-dense input")
                 finally:
