@@ -296,18 +296,20 @@
       const data = await fetchJson(`/__ui__/api/dangerous_samples?${params.toString()}`);
       sampleCursor = data.next_cursor;
       if (!data.items.length) {
-        host.innerHTML = '<p class="audit-dim">该日期没有样本记录。</p>';
+        if (!append) host.innerHTML = '<p class="audit-dim">该日期没有样本记录。</p>';
         return;
       }
-      const ok = await AegisUI.confirm({
-        title: "查看危险样本",
-        message: "样本可能包含敏感响应内容。默认只展示结构化摘要，展开前请确认。",
-        confirmLabel: "继续查看",
-        danger: true,
-      });
-      if (!ok) {
-        host.innerHTML = '<p class="audit-dim">已取消查看原文。</p>';
-        return;
+      if (!append) {
+        const ok = await AegisUI.confirm({
+          title: "查看危险样本",
+          message: "样本可能包含敏感响应内容。默认只展示结构化摘要，展开前请确认。",
+          confirmLabel: "继续查看",
+          danger: true,
+        });
+        if (!ok) {
+          host.innerHTML = '<p class="audit-dim">已取消查看原文。</p>';
+          return;
+        }
       }
       const rendered = data.items
         .map((item) => {
@@ -327,6 +329,8 @@
           );
         })
         .join("");
+      const previousMore = host.querySelector("#sample-more");
+      if (previousMore) previousMore.remove();
       host.innerHTML = (append ? host.innerHTML : "") + rendered;
       if (sampleCursor !== null) {
         host.innerHTML += '<button type="button" class="btn-sm-ghost" id="sample-more">加载更早样本</button>';
