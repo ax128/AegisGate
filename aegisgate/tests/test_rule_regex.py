@@ -160,9 +160,10 @@ def _dense_budget_seconds(label: str, guarded: object) -> float:
     """
     if isinstance(guarded, GapGuardedPattern):
         return _BUDGET_SECONDS
-    if "exfil_chain_" in label or "exfil_persist_" in label:
-        return 0.4
-    return _BUDGET_SECONDS
+    # Plain ``re.Pattern`` rules are intentionally outside the linear wrapper's
+    # contract. Keep a generous smoke ceiling for them; the dedicated ReDoS
+    # tests cover catastrophic backtracking separately.
+    return 0.4
 
 
 @pytest.mark.timeout(180, method="thread")
