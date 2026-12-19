@@ -130,7 +130,9 @@ def test_wrapped_rules_agree_on_hit_and_start() -> None:
                 sample = rng.choice([" ", "", "\n"]).join(tokens)
                 raw = original.search(sample)
                 got = guarded.search(sample)
-                if bool(raw) != bool(got) or (raw is not None and raw.start() != got.start()):
+                if bool(raw) != bool(got) or (
+                    raw is not None and got is not None and raw.start() != got.start()
+                ):
                     mismatches.append(
                         f"{label} flags={flags} sample={sample[:120]!r} "
                         f"raw={bool(raw)} guarded={bool(got)} "
@@ -170,11 +172,13 @@ def test_keyword_dense_rules_stay_within_budget() -> None:
             budget = _dense_budget_seconds(label, guarded)
             for text in _dense_texts(pattern):
                 signal.alarm(2)
-                started = time.perf_counter()
+                # Measure CPU time rather than wall time so a busy CI runner cannot
+                # turn scheduler delay into a false ReDoS regression.
+                started = time.process_time()
                 try:
                     guarded.search(text)
                     list(guarded.finditer(text))
-                    elapsed = time.perf_counter() - started
+                    elapsed = time.process_time() - started
                 except _SearchTimeout:
                     pytest.fail(f"{label} exceeded 2s on a {len(text)} char keyword-dense input")
                 finally:
