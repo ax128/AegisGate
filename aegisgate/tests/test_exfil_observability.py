@@ -240,11 +240,12 @@ def test_max_action_map_score_matches_the_filters() -> None:
 def test_ready_reports_the_gate_without_gating_on_it() -> None:
     """An unreachable gate is a deliberate configuration on ``low`` — reporting it
     must not take the replica out of rotation."""
-    from aegisgate.core import gateway
-
-    source = Path(gateway.__file__).read_text(encoding="utf-8")
+    source = (_REPO_ROOT / "aegisgate" / "core" / "gateway.py").read_text(encoding="utf-8")
     assert 'checks["risk_gate"]' in source
-    assert '_NON_GATING_CHECKS = frozenset({"security_rules", "risk_gate"})' in source
+    non_gating = re.search(r"_NON_GATING_CHECKS = frozenset\(\{([^}]*)\}\)", source)
+    assert non_gating is not None
+    assert '"security_rules"' in non_gating.group(1)
+    assert '"risk_gate"' in non_gating.group(1)
 
 
 def test_policy_engine_exposes_the_declared_threshold() -> None:
