@@ -151,6 +151,19 @@ _IMMUTABLE_FIELDS: frozenset[str] = frozenset(
         "trusted_proxy_ips",
         "xff_strict_internal",
         "local_ui_allow_internal_network",
+        # These values affect route registration, background task lifecycle, or
+        # which files the watcher follows. Saving them to .env must not claim
+        # that the current process has adopted a different topology.
+        "enable_v2_proxy",
+        "enable_relay_endpoint",
+        "enable_mapping_prune_task",
+        "enable_builtin_compat_tokens",
+        "docker_upstreams",
+        "enable_local_port_routing",
+        "compat_model_map_path",
+        "gw_tokens_path",
+        "gw_forwards_path",
+        "security_rules_path",
         # Same category as security_level: it sets the streaming detection
         # cadence, and half the reason it became configurable is so an incident
         # review can say what it was — which an interval that can move from 4 to
