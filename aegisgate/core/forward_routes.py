@@ -460,8 +460,7 @@ def audit_boundary_rejection(request: Request, status_code: int) -> None:
     if forward_path is None:
         raw_path = request.scope.get("raw_path")
         if isinstance(raw_path, (bytes, bytearray)) and raw_path.startswith(b"/__fwd__/"):
-            rewritten_path = bytes(raw_path)
-            forward_path = rewritten_path[len(b"/__fwd__") :].decode("latin-1") or "/"
+            forward_path = bytes(raw_path)[len(b"/__fwd__") :].decode("latin-1") or "/"
         else:
             rewritten_path = str(request.scope.get("path") or "")
             if rewritten_path.startswith("/__fwd__/"):
