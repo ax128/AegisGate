@@ -1031,6 +1031,15 @@ async def security_boundary_middleware(request: Request, call_next):
         # gw-token rewrite; /v2 is the direct generic-proxy path.
         v2_max_body_bytes = int(settings.v2_max_request_body_bytes)
         forward_rule = request.scope.get("aegis_forward_rule")
+        if forward_rule is None:
+            rewritten_path = str(request.scope.get("path") or "")
+            if rewritten_path.startswith("/__fwd__/"):
+                from aegisgate.core.gateway_network import client_facing_host
+                from aegisgate.core.gw_forwards import get as get_forward_rule, route_host
+
+                host = route_host(client_facing_host(request))
+                if host:
+                    forward_rule = get_forward_rule(host)
         is_forward_request = forward_rule is not None
         if is_forward_request:
             # Rides into the audit record (security_boundary) so a forwarded
@@ -1332,6 +1341,7 @@ async def security_boundary_middleware(request: Request, call_next):
             try:
                 declared_length = declared_content_length(request)
             except RequestBodyLimitError:
+                boundary["rejected_reason"] = "invalid_content_length"
                 logger.warning(
                     "boundary reject invalid content-length path=%s", request.url.path
                 )
@@ -1339,6 +1349,7 @@ async def security_boundary_middleware(request: Request, call_next):
                     _blocked_response(status_code=400, reason="invalid_content_length")
                 )
             if declared_length is not None and declared_length > effective_max_body_bytes:
+                boundary["rejected_reason"] = "request_body_too_large"
                 logger.warning(
                     "boundary reject oversize request content_length=%s max=%s path=%s",
                     declared_length,

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import AsyncIterator
-from typing import Any, Mapping
+from typing import Any, Mapping, cast
 from urllib.parse import quote, urlparse, urlunparse
 
 import httpx
@@ -326,9 +326,9 @@ def build_forward_response_headers(
             gateway_origin=gateway_origin,
         )
 
-    get_list = getattr(upstream_headers, "get_list", None)
+    get_list: Any = getattr(upstream_headers, "get_list", None)
     if callable(get_list):
-        raw_cookies = list(get_list("set-cookie"))
+        raw_cookies = list(cast(Any, get_list)("set-cookie"))
     else:
         raw = upstream_headers.get("set-cookie")
         raw_cookies = [raw] if raw else []
@@ -448,11 +448,36 @@ def audit_boundary_rejection(request: Request, status_code: int) -> None:
     declared body over the cap, a loopback-only or header-smuggling reject, an
     exception while the upload was still being relayed — never does, so the
     boundary calls this to keep "one record per passthrough request" true.
+
+    ``BaseHTTPMiddleware`` can hand the boundary a scope copy without the
+    custom forwarding keys injected by ``HostForwardMiddleware``. Recover the
+    rule from the rewritten path in that case instead of silently losing the
+    audit record for a rejected upload.
     """
     rule = request.scope.get("aegis_forward_rule")
-    if rule is None or request.scope.get("aegis_forward_path") is None:
+    forward_path = request.scope.get("aegis_forward_path")
+    raw_forward_path = request.scope.get("aegis_forward_raw_path")
+    if forward_path is None:
+        raw_path = request.scope.get("raw_path")
+        if isinstance(raw_path, (bytes, bytearray)) and raw_path.startswith(b"/__fwd__/"):
+            rewritten_path = bytes(raw_path)
+            forward_path = rewritten_path[len(b"/__fwd__") :].decode("latin-1") or "/"
+        else:
+            rewritten_path = str(request.scope.get("path") or "")
+            if rewritten_path.startswith("/__fwd__/"):
+                forward_path = rewritten_path[len("/__fwd__") :] or "/"
+    if rule is None:
+        from aegisgate.core.gateway_network import client_facing_host
+        from aegisgate.core.gw_forwards import get as get_forward_rule, route_host
+
+        host = route_host(client_facing_host(request))
+        if host:
+            rule = get_forward_rule(host)
+    if forward_path is None and isinstance(raw_forward_path, str) and raw_forward_path:
+        forward_path = raw_forward_path
+    if rule is None or forward_path is None:
         return
-    _audit_passthrough(request, rule, _upstream_path(request), status_code)
+    _audit_passthrough(request, rule, str(forward_path), status_code)
 
 
 async def _forward_request(request: Request, rule: Any) -> Response:
