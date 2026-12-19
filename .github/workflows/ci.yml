@@ -8,6 +8,9 @@ on:
   # the required quality gates until the stack is rebased.
   pull_request:
 
+env:
+  PYTHONPATH: .
+
 permissions:
   contents: read
 
@@ -54,7 +57,9 @@ jobs:
       - name: Run tests with coverage
         if: matrix.python-version == '3.12'
         timeout-minutes: 12
-        run: uv run pytest --cov=aegisgate --cov-report=xml --cov-report=term-missing --cov-fail-under=0 -v
+        run: >-
+          uv run pytest --cov=aegisgate --cov-report=xml
+          --cov-report=term-missing --cov-fail-under=0 -v
 
       - name: Check coverage floor
         if: matrix.python-version == '3.12'
@@ -85,7 +90,9 @@ jobs:
         # Import-format and type-modernization families are intentionally staged
         # for follow-up cleanup; this gate blocks syntax, correctness, and the
         # high-signal E4/E7/F/UP rules already clean in the current baseline.
-        run: uv run ruff check --select E9,E4,E7,F,I,UP --ignore I001,UP035,UP037,UP012 .
+        run: >-
+          uv run ruff check --select E9,E4,E7,F,I,UP
+          --ignore I001,UP035,UP037,UP012 .
       - name: Architecture boundaries
         run: uv run python scripts/check_architecture_boundaries.py
 
@@ -168,7 +175,10 @@ jobs:
         run: |
           uv run python -c 'import aegisgate; import aegisgate.core.gateway'
           case "${{ matrix.extra }}" in
-            observability) uv run python -c 'import prometheus_client; import opentelemetry.sdk' ;;
+            observability)
+              uv run python -c 'import prometheus_client'
+              uv run python -c 'import opentelemetry.sdk'
+              ;;
             redis) uv run python -c 'import redis' ;;
             postgres) uv run python -c 'import psycopg' ;;
           esac
@@ -190,9 +200,11 @@ jobs:
             --env AEGIS_ENV=prod \
             --env AEGIS_ENFORCE_LOOPBACK_ONLY=false \
             --publish 18080:18080 aegisgate:ci
-          trap 'docker logs aegisgate-ci || true; docker rm --force aegisgate-ci || true' EXIT
+          trap 'docker logs aegisgate-ci || true; \
+            docker rm --force aegisgate-ci || true' EXIT
           for _ in $(seq 1 30); do
-            if curl --fail --silent http://127.0.0.1:18080/health >/dev/null; then
+            if curl --fail --silent \
+              http://127.0.0.1:18080/health >/dev/null; then
               break
             fi
             sleep 2
