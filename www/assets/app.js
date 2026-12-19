@@ -395,6 +395,51 @@ function isChangedFromDefault(item) {
   return String(item.value) !== String(item.default);
 }
 
+const HIGH_RISK_FIELDS = new Set([
+  "enable_redaction",
+  "enable_exact_value_redaction",
+  "allow_public_passthrough_mode",
+  "allow_public_numeric_tokens",
+  "allow_public_upstream_whitelist",
+  "log_full_request_body",
+  "dangerous_response_log_include_raw",
+  "v2_block_internal_targets",
+]);
+
+function formatConfigUnit(item, value) {
+  if (item.sensitive || item.value_masked || value === undefined || value === null || value === "") {
+    return "";
+  }
+  const field = String(item.field || "");
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return "";
+  if (field.endsWith("_bytes") || field.includes("body_bytes") || field.includes("max_bytes")) {
+    if (numeric >= 1_000_000) return `${(numeric / 1_000_000).toFixed(1)} MB`;
+    if (numeric >= 1000) return `${(numeric / 1000).toFixed(1)} KB`;
+    return `${numeric} B`;
+  }
+  if (field.endsWith("_seconds") || field.endsWith("_ttl_seconds")) return `${numeric} 秒`;
+  if (field.endsWith("_ms")) return `${numeric} 毫秒`;
+  if (field.includes("connections") || field.includes("max_entries") || field.includes("cache_size")) {
+    return `${numeric} 个`;
+  }
+  return "";
+}
+
+function fieldStateLine(item) {
+  const parts = [];
+  if (item.source) parts.push(`来源 ${item.source}`);
+  if (item.effective_value !== undefined && !item.sensitive) {
+    parts.push(`生效 ${item.effective_value}`);
+  }
+  if (item.pending_value !== undefined) parts.push(`待生效 ${item.pending_value}`);
+  if (!item.sensitive) parts.push(`默认 ${item.default}`);
+  const unit = formatConfigUnit(item, item.value);
+  if (unit) parts.push(unit);
+  if (item.help && /依赖|同时|需要/.test(item.help)) parts.push(item.help);
+  return parts.join(" · ");
+}
+
 function resetFieldToDefault(fieldName) {
   const item = findField(fieldName);
   if (!item || item.sensitive) return;
@@ -449,9 +494,18 @@ function createBoolButton(item, card) {
     button.disabled = true;
     button.title = "该字段由进程环境变量覆盖，控制台不能改写。请修改 Compose 或进程环境后重启。";
   }
-  button.addEventListener("click", () => {
+  button.addEventListener("click", async () => {
     if (item.blocked_by_environment) return;
     const next = !findField(item.field).value;
+    if (HIGH_RISK_FIELDS.has(item.field)) {
+      const ok = await AegisUI.confirm({
+        title: "确认修改高风险开关",
+        message: `${item.label} 将改为 ${next ? "开启" : "关闭"}。该开关会影响过滤、公网暴露或敏感日志。`,
+        confirmLabel: "确认修改",
+        danger: true,
+      });
+      if (!ok) return;
+    }
     updateFieldValue(item.field, next, card);
     button.className = `bool-button ${next ? "on" : "off"}`;
     button.setAttribute("aria-checked", next ? "true" : "false");
@@ -543,6 +597,7 @@ function buildFieldCard(item) {
     `<strong>${escapeHtml(item.label)}${badges.join("")}</strong>` +
     `<span class="field-env">${escapeHtml(item.env)}</span>` +
     (item.help ? `<span class="field-help">${escapeHtml(item.help)}</span>` : "") +
+    `<span class="field-help">${escapeHtml(fieldStateLine(item))}</span>` +
     defaultText;
   card.appendChild(meta);
   card.appendChild(item.type === "bool" ? createBoolButton(item, card) : createInputField(item, card));
@@ -810,6 +865,19 @@ async function saveSection(section, statusId) {
       setStatus(statusId, "没有需要保存的变更。");
       return;
     }
+    const preview = Object.entries(values)
+      .map(([field, value]) => `${field}=${String(value)}`)
+      .join("；");
+    const confirmed = await AegisUI.confirm({
+      title: "确认保存变更",
+      message: "将只提交本次修改的字段。",
+      detail: preview,
+      confirmLabel: "保存",
+    });
+    if (!confirmed) {
+      setStatus(statusId, "已取消保存。");
+      return;
+    }
     const data = await fetchJson("/__ui__/api/config", {
       method: "POST",
       resource: "config",
@@ -834,7 +902,8 @@ async function saveSection(section, statusId) {
       setStatus(statusId, `已写入 config/.env；其中 ${restartRequired.length} 项需重启网关后生效。`, "warn");
       AegisUI.toast(`已写入 config/.env，其中 ${restartRequired.length} 项需重启网关后生效`, "warn", { timeout: 8000 });
     } else {
-      setStatus(statusId, "已保存，配置已热重载。");
+      const applied = data.effective ? Object.keys(data.effective).join("、") : "";
+      setStatus(statusId, applied ? `已保存，已生效：${applied}` : "已保存，配置已热重载。");
       AegisUI.toast("配置已保存并热重载", "ok");
     }
     // Only the header/overview needs refreshing here. Going through

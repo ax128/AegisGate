@@ -9,6 +9,10 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 
 ## [Unreleased]
 
+### Changed（配置字段体验）
+
+- 配置页显示来源、生效值、待生效值和单位格式；高风险开关和保存前 diff 需要确认。保存后展示逐字段生效结果。
+
 ### Added（低基数统计）
 
 - `stats.json` 增加 schema version 2 和封闭枚举聚合；旧五项 totals 保持兼容。
