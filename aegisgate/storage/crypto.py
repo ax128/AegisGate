@@ -13,18 +13,16 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from pathlib import Path
-from typing import Union
 
 from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 
 from aegisgate.config.paths import config_dir
 from aegisgate.util.logger import logger
 
-import threading
-
 # _fernet_instance may be a bare Fernet or a MultiFernet (key rotation window).
-_fernet_instance: Union[Fernet, MultiFernet, None] = None
+_fernet_instance: Fernet | MultiFernet | None = None
 _fernet_lock = threading.Lock()
 _FERNET_KEY_FILE = "aegis_fernet.key"
 _FERNET_PREV_KEY_FILE = "aegis_fernet_prev.key"
@@ -81,7 +79,7 @@ def _load_or_generate_key() -> bytes:
     return key
 
 
-def _get_fernet() -> Union[Fernet, MultiFernet]:
+def _get_fernet() -> Fernet | MultiFernet:
     global _fernet_instance
     if _fernet_instance is None:
         with _fernet_lock:

@@ -80,8 +80,8 @@ def _dockerignore_patterns(text: str) -> list[str]:
     return patterns
 
 
-def test_image_installs_dependencies_from_pyproject_before_source() -> None:
-    """A source edit must not bust the dependency layer, and there is no lockfile."""
+def test_image_installs_locked_dependencies_before_source() -> None:
+    """A source edit must not bust the locked dependency layer."""
     lines = _logical_instructions(_DOCKERFILE.read_text(encoding="utf-8"))
     copies = [(index, line) for index, line in enumerate(lines) if line.upper().startswith("COPY ")]
     problems: list[str] = []
@@ -90,10 +90,10 @@ def test_image_installs_dependencies_from_pyproject_before_source() -> None:
     else:
         meta_index, meta_line = copies[0]
         sources = _copy_sources(meta_line)
-        if sources != ["pyproject.toml"]:
+        if sources != ["pyproject.toml", "uv.lock"]:
             problems.append(
-                "the dependency-layer COPY must be only pyproject.toml "
-                f"(no lockfile, no source); got {sources}"
+                "the dependency-layer COPY must include pyproject.toml and uv.lock "
+                f"(no source); got {sources}"
             )
         if len(copies) < 2:
             problems.append("Dockerfile never copies application source after pyproject.toml")
@@ -105,14 +105,14 @@ def test_image_installs_dependencies_from_pyproject_before_source() -> None:
                 if meta_index < index < source_index and line.upper().startswith("RUN ")
             ]
             install_text = "\n".join(install)
-            if "pip install" not in install_text or "semantic" not in install_text:
+            if "uv export" not in install_text or "--locked" not in install_text:
                 problems.append(
-                    "dependencies (including the semantic extra) must be pip-installed "
-                    "after copying pyproject.toml and before any application source; "
+                    "dependencies (including the semantic extra) must be exported from "
+                    "uv.lock before any application source; "
                     f"the instructions in between are: {install or ['(none)']}"
                 )
-            if "uv.lock" in install_text or "poetry.lock" in install_text:
-                problems.append("dependency install must read pyproject.toml, not a lockfile")
+            if "pip install" not in install_text:
+                problems.append("the exported requirements must be installed before source copy")
     assert problems == []
 
 

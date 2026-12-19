@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -22,15 +25,19 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
 
-      - name: Install dependencies
-        timeout-minutes: 8
-        run: pip install -e ".[dev,semantic]"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.18"
 
-      - name: Detect tests
+      - name: Install locked dependencies
+        timeout-minutes: 8
+        run: uv sync --locked --extra dev --extra semantic
+
+      - name: Detect tests recursively
         id: tests
         shell: bash
         run: |
-          if [ -d aegisgate/tests ] && find aegisgate/tests -maxdepth 1 -name 'test_*.py' -print -quit | grep -q .; then
+          if git ls-files 'aegisgate/tests/test_*.py' | grep -q .; then
             echo "has_tests=true" >> "$GITHUB_OUTPUT"
           else
             echo "No tracked tests found under aegisgate/tests" >&2
@@ -40,20 +47,16 @@ jobs:
       - name: Run tests
         if: matrix.python-version != '3.12'
         timeout-minutes: 8
-        run: pytest -v
+        run: uv run pytest -v
 
       - name: Run tests with coverage
         if: matrix.python-version == '3.12'
         timeout-minutes: 12
-        # --cov-fail-under=0 keeps the coverage floor out of *this* step so a
-        # test failure is the only thing that can fail it. The floor is checked
-        # separately below.
-        run: pytest --cov=aegisgate --cov-report=xml --cov-report=term-missing --cov-fail-under=0 -v
+        run: uv run pytest --cov=aegisgate --cov-report=xml --cov-report=term-missing --cov-fail-under=0 -v
 
       - name: Check coverage floor
         if: matrix.python-version == '3.12'
-        # Enforces [tool.coverage.report] fail_under in pyproject.toml (75).
-        run: coverage report
+        run: uv run coverage report
 
       - name: Upload coverage
         if: matrix.python-version == '3.12'
@@ -67,62 +70,128 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
-
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
-
-      - name: Install dependencies
-        timeout-minutes: 8
-        run: pip install -e ".[dev,semantic]"
-
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.18"
+      - name: Install locked dependencies
+        run: uv sync --locked --extra dev --extra semantic
       - name: Ruff
-        run: ruff check --select E9,F63,F7,F82 .
+        # Import-format and type-modernization families are intentionally staged
+        # for follow-up cleanup; this gate blocks syntax, correctness, and the
+        # high-signal E4/E7/F/UP rules already clean in the current baseline.
+        run: uv run ruff check --select E9,E4,E7,F,I,UP --ignore I001,UP035,UP037,UP012 .
 
   mypy:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
-
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.18"
+      - name: Install locked dependencies
+        run: uv sync --locked --extra dev --extra semantic
+      - name: Mypy production modules
+        run: uv run mypy . --exclude aegisgate/tests
 
-      - name: Install dependencies
-        timeout-minutes: 8
-        run: pip install -e ".[dev,semantic]"
-
-      - name: Mypy
-        # Tests are excluded: this gate is the production-module error list.
-        run: mypy . --exclude aegisgate/tests
+  mypy-tests:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.18"
+      - name: Install locked dependencies
+        run: uv sync --locked --extra dev --extra semantic
+      - name: Report test typing backlog
+        run: uv run mypy aegisgate/tests --no-error-summary
 
   pip-audit:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
-
-      - name: Install dependencies
-        timeout-minutes: 8
-        run: pip install -e ".[dev,semantic]"
-
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.18"
+      - name: Install all locked extras
+        run: uv sync --locked --all-extras
       - name: Audit installed dependencies
-        run: pip-audit
+        run: uv run pip-audit
+
+  extras-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        extra: [default, observability, redis, postgres]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.18"
+      - name: Install selected locked extra
+        run: |
+          if [ "${{ matrix.extra }}" = default ]; then
+            uv sync --locked --extra semantic
+          else
+            uv sync --locked --extra semantic --extra "${{ matrix.extra }}"
+          fi
+      - name: Import smoke
+        run: |
+          uv run python -c 'import aegisgate; import aegisgate.core.gateway'
+          case "${{ matrix.extra }}" in
+            observability) uv run python -c 'import prometheus_client; import opentelemetry.sdk' ;;
+            redis) uv run python -c 'import redis' ;;
+            postgres) uv run python -c 'import psycopg' ;;
+          esac
 
   docker:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
-
+      - name: Validate base Compose profile
+        run: docker compose config
       - name: Build image
-        # Build only. Do not push.
         run: docker build --tag aegisgate:ci .
+      - name: Runtime health smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --detach --name aegisgate-ci \
+            --env AEGIS_ENV=prod \
+            --env AEGIS_ENFORCE_LOOPBACK_ONLY=false \
+            --publish 18080:18080 aegisgate:ci
+          trap 'docker logs aegisgate-ci || true; docker rm --force aegisgate-ci || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:18080/health >/dev/null; then
+              break
+            fi
+            sleep 2
+          done
+          curl --fail --silent http://127.0.0.1:18080/health
+          curl --fail --silent http://127.0.0.1:18080/ready

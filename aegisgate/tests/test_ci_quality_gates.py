@@ -17,7 +17,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "ci.yml"
 _PYPROJECT = _REPO_ROOT / "pyproject.toml"
 
-_RUFF_SELECT = "E9,F63,F7,F82"
+_RUFF_SELECT = "E9,E4,E7,F,I,UP"
 _DEV_TOOLS = ("ruff", "mypy", "pip-audit")
 
 
@@ -83,7 +83,7 @@ def _assert_single_python_312(job: dict) -> None:
 def _invokes(runs: str, tool: str) -> bool:
     return (
         re.search(
-            rf"(?m)(?:^|[;&|]\s*)(?:python(?:3)? -m )?{re.escape(tool)}\b",
+            rf"(?m)(?:^|[;&|]\s*)(?:uv run )?(?:python(?:3)? -m )?{re.escape(tool)}\b",
             runs,
         )
         is not None
@@ -121,11 +121,12 @@ def test_ruff_job_is_a_required_python_312_check() -> None:
     _assert_single_python_312(job)
     runs = _runs(job)
     assert _invokes(runs, "ruff check") or _invokes(runs, "ruff")
+    assert "uv sync --locked" in runs
     normalized = re.sub(r",\s+", ",", runs)
     match = re.search(r"--select(?:=|\s+)([A-Za-z0-9,]+)", normalized)
     assert match is not None, runs
     assert match.group(1) == _RUFF_SELECT
-    assert ".[dev" in runs
+    assert "--ignore I001,UP035,UP037,UP012" in runs
 
 
 def test_mypy_job_is_a_required_python_312_check() -> None:
@@ -133,7 +134,7 @@ def test_mypy_job_is_a_required_python_312_check() -> None:
     _assert_single_python_312(job)
     runs = _runs(job)
     assert _invokes(runs, "mypy")
-    assert ".[dev" in runs
+    assert "uv sync --locked" in runs
     # Production modules only. The test suite is a separate, pre-existing
     # typing backlog and is not part of this required check.
     assert re.search(r"--exclude(?:=|\s+)\S*tests", runs)
@@ -144,7 +145,7 @@ def test_pip_audit_job_is_a_required_python_312_check() -> None:
     _assert_single_python_312(job)
     runs = _runs(job)
     assert _invokes(runs, "pip-audit")
-    assert ".[dev" in runs
+    assert "uv sync --locked" in runs
 
 
 def test_docker_build_job_builds_without_pushing() -> None:
@@ -152,6 +153,8 @@ def test_docker_build_job_builds_without_pushing() -> None:
     _assert_single_python_312(job)
     runs = _runs(job)
     assert "docker build" in runs
+    assert "docker compose config" in runs
+    assert "/health" in runs and "/ready" in runs
     assert "docker push" not in runs
     rendered = yaml.safe_dump(job)
     assert "push: true" not in rendered

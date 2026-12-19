@@ -6,6 +6,7 @@ import copy
 import json
 import logging
 import asyncio
+import threading as _threading
 import re
 import time
 import uuid
@@ -213,8 +214,6 @@ _REDACT_ONLY_FILTERS = frozenset({"exact_value_redaction", "redaction", "restora
 # tools=[] is sent.  We cache them here keyed by conversation ID so later
 # turns can restore them.
 # ---------------------------------------------------------------------------
-import threading as _threading
-
 _TOOLS_CACHE_MAX_CONVERSATIONS = 256
 _TOOLS_CACHE_TTL_S = 600  # 10 minutes
 
