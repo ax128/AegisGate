@@ -13,9 +13,14 @@ def create_store() -> KVStore:
     backend = settings.storage_backend.strip().lower()
     if backend == "redis":
         return RedisKVStore(redis_url=settings.redis_url, key_prefix=settings.redis_key_prefix)
-    if backend in {"postgres", "postgresql"}:
+    if backend == "postgres":
         return PostgresKVStore(
             dsn=settings.postgres_dsn,
             schema=settings.postgres_schema,
         )
-    return SqliteKVStore(db_path=settings.sqlite_db_path)
+    if backend == "sqlite":
+        return SqliteKVStore(db_path=settings.sqlite_db_path)
+    raise RuntimeError(
+        f"unsupported storage backend {settings.storage_backend!r}; "
+        "use sqlite, redis, or postgres"
+    )

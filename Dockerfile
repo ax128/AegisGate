@@ -1,4 +1,4 @@
-FROM python:3.11-slim
+FROM python:3.11-slim@sha256:0601b079dbe4641570f9a6f8094aa12f927dca72f81bf7419fb32fd40184dbcb
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -6,6 +6,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     AEGIS_BOOTSTRAP_RULES_DIR=/app/bootstrap/rules
 
 WORKDIR /app
+
+# Optional runtime backends are explicit build capabilities. The default image
+# installs SQLite + semantic dependencies only; pass a comma-separated list such
+# as `redis` or `postgres` at build time for those backends.
+ARG AEGIS_STORAGE_EXTRAS=""
 
 # Dependency layer. Copy only project metadata so a source edit does not
 # rebuild wheels. There is no lockfile: base dependencies and the semantic
@@ -15,6 +20,7 @@ WORKDIR /app
 COPY pyproject.toml /app/pyproject.toml
 RUN python -m pip install --no-cache-dir --upgrade pip \
     && printf '%s\n' \
+        'import os' \
         'import subprocess' \
         'import sys' \
         'import tomllib' \
@@ -22,6 +28,11 @@ RUN python -m pip install --no-cache-dir --upgrade pip \
         'project = tomllib.loads(Path("/app/pyproject.toml").read_text(encoding="utf-8"))["project"]' \
         'deps = list(project["dependencies"])' \
         'deps.extend(project["optional-dependencies"]["semantic"])' \
+        'extras = [item.strip() for item in os.environ.get("AEGIS_STORAGE_EXTRAS", "").split(",") if item.strip()]' \
+        'for extra in extras:' \
+        '    if extra not in project["optional-dependencies"]:' \
+        '        raise SystemExit(f"unknown AEGIS_STORAGE_EXTRAS value: {extra}")' \
+        '    deps.extend(project["optional-dependencies"][extra])' \
         'subprocess.check_call([sys.executable, "-m", "pip", "install", "--no-cache-dir", *deps])' \
         > /tmp/install-aegisgate-deps.py \
     && python /tmp/install-aegisgate-deps.py \
