@@ -34,7 +34,11 @@ _WWW = Path(__file__).resolve().parents[2] / "www"
 @pytest.fixture()
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(gateway_ui_config, "_ENV_PATH", tmp_path / ".env")
-    monkeypatch.setattr(hot_reload, "reload_settings", lambda: None)
+    monkeypatch.setattr(
+        hot_reload,
+        "reload_settings",
+        lambda: hot_reload.ReloadSettingsResult(True, {"settings": "ok"}),
+    )
     monkeypatch.setattr(gateway_ui_routes, "write_audit", lambda payload: None)
     monkeypatch.setattr(
         gateway_ui_routes.settings,
