@@ -20,6 +20,7 @@ ARG AEGIS_STORAGE_EXTRAS=""
 COPY pyproject.toml /app/pyproject.toml
 RUN python -m pip install --no-cache-dir --upgrade pip \
     && printf '%s\n' \
+        'import os' \
         'import subprocess' \
         'import sys' \
         'import tomllib' \

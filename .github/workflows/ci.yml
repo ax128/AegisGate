@@ -4,7 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+
+env:
+  PYTHONPATH: .
 
 jobs:
   test:
@@ -30,7 +32,9 @@ jobs:
         id: tests
         shell: bash
         run: |
-          if [ -d aegisgate/tests ] && find aegisgate/tests -maxdepth 1 -name 'test_*.py' -print -quit | grep -q .; then
+          if [ -d aegisgate/tests ] && \
+            find aegisgate/tests -maxdepth 1 \
+              -name 'test_*.py' -print -quit | grep -q .; then
             echo "has_tests=true" >> "$GITHUB_OUTPUT"
           else
             echo "No tracked tests found under aegisgate/tests" >&2
@@ -48,7 +52,9 @@ jobs:
         # --cov-fail-under=0 keeps the coverage floor out of *this* step so a
         # test failure is the only thing that can fail it. The floor is checked
         # separately below.
-        run: pytest --cov=aegisgate --cov-report=xml --cov-report=term-missing --cov-fail-under=0 -v
+        run: >-
+          pytest --cov=aegisgate --cov-report=xml --cov-report=term-missing
+          --cov-fail-under=0 -v
 
       - name: Check coverage floor
         if: matrix.python-version == '3.12'
