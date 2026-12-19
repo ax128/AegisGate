@@ -3241,7 +3241,9 @@ def _write_audit_event(ctx: RequestContext, boundary: dict | None = None) -> Non
         }
     )
     from aegisgate.core.stats import record as stats_record
+    from aegisgate.core.stats import remember_closed_disposition
 
+    remember_closed_disposition(ctx)
     stats_record(ctx)
 
 
