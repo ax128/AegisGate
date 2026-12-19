@@ -9,6 +9,11 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 
 ## [Unreleased]
 
+### Added（WebUI 阶段 0 契约冻结）
+
+- 新增 `WEBUI-API-CONTRACT.md`，冻结配置来源优先级、保存真值表、Token 兼容层、控制面事件命名、敏感字段矩阵和 `token_v1` / `token_v2` 观测标签。本变更不改运行时行为。
+- 按当前 HEAD 校准 `PROJECT_OPTIMIZATION_PLAN.md` 旧问题状态表，作为后续 WebUI PR 的阻断交付物。
+
 ### Added（全面优化交付，2026-12-19）
 
 - PR-1 至 PR-4 已分别完成 V2 资源边界、敏感日志/审计、存储与 Compose 能力矩阵、启动时固定配置契约；PR-5 至 PR-8 在未合并的独立分支上继续补齐锁文件/发布闭环、规则单一真源、流式状态机 spike、架构边界守护和单进程可见性。
