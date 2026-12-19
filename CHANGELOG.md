@@ -9,6 +9,10 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 
 ## [Unreleased]
 
+### Added（运行态概览）
+
+- `/ready` 与 `GET /__ui__/api/overview` 共用同一套 readiness 快照。overview 只返回安全摘要、配置/规则 generation 和固定数量告警，不回显 Token、DSN 或异常原文。
+
 ### Added（WebUI 阶段 0 smoke）
 
 - 增加阶段 0 控制台 smoke：登录、CSRF、配置保存、ETag 冲突、`source_conflict`、掩码字段保持、需重启提示和退出登录。CI 无浏览器，因此用与控制台相同的 HTTP 会话加前端钩子断言作为替代。
