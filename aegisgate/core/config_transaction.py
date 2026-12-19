@@ -78,10 +78,12 @@ def _new_transaction_id() -> str:
 
 
 def _safe_field_value(field_name: str, value: object, field_map: dict[str, dict[str, object]]) -> object:
+    from aegisgate.core.ui_safe_values import safe_config_display
+
     meta = field_map.get(field_name) or {}
-    if meta.get("sensitive"):
-        return "***" if value not in (None, "") else ""
-    return value
+    return safe_config_display(
+        field_name, value, sensitive=bool(meta.get("sensitive"))
+    )
 
 
 def _coerce_patch(
@@ -107,6 +109,15 @@ def _coerce_patch(
             continue
         if meta.get("sensitive") and not str(raw_value or "").strip():
             continue
+        from aegisgate.config.settings import settings
+        from aegisgate.core.ui_safe_values import URL_FIELDS, safe_ui_url
+
+        if str(field_name) in URL_FIELDS:
+            current = getattr(settings, str(field_name), "")
+            submitted = str(raw_value or "")
+            if submitted == safe_ui_url(current):
+                # Masked display values are not writable; treat as keep.
+                continue
         try:
             coerced = _coerce_config_value(meta, raw_value)
         except InvalidBooleanError:

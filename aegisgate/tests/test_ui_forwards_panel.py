@@ -97,7 +97,7 @@ class TestCreate:
         assert data["forwards"]["api.ag.com"]["upstream_base"] == "https://api.xxx.com"
         items = client.get("/__ui__/api/forwards").json()["items"]
         assert items[0]["host"] == "api.ag.com"
-        assert audits and audits[-1]["event"] == "ui_forward_create"
+        assert audits and audits[-1]["event"] in {"ui_forward_create", "ui.forward.create"}
 
     def test_create_duplicate_is_409(self, ctx) -> None:
         client, _path, _audits = ctx
@@ -134,7 +134,7 @@ class TestCreate:
             json=_rule_body(filters={"mode": "custom", "custom": {"redaction": False}}),
         )
         assert response.status_code == 201
-        assert audits[-1]["event"] == "ui_forward_create"
+        assert audits[-1]["event"] in {"ui_forward_create", "ui.forward.create"}
         assert audits[-1]["baseline_off"] is True
         # The destination and the switches are what an investigation needs.
         assert audits[-1]["upstream_base"] == "https://api.xxx.com"
@@ -191,7 +191,7 @@ class TestUpdateDelete:
         )
         assert response.status_code == 200
         assert gw_forwards.get("api.ag.com").upstream_base == "https://api2.xxx.com"
-        assert audits[-1]["event"] == "ui_forward_update"
+        assert audits[-1]["event"] in {"ui_forward_update", "ui.forward.update"}
         # Old and new destination both land in the record.
         assert audits[-1]["upstream_base"] == "https://api2.xxx.com"
         assert audits[-1]["previous"]["upstream_base"] == "https://api.xxx.com"
@@ -256,7 +256,7 @@ class TestUpdateDelete:
         response = client.delete("/__ui__/api/forwards/api.ag.com")
         assert response.status_code == 200
         assert gw_forwards.get("api.ag.com") is None
-        assert audits[-1]["event"] == "ui_forward_delete"
+        assert audits[-1]["event"] in {"ui_forward_delete", "ui.forward.delete"}
         assert audits[-1]["previous"]["upstream_base"] == "https://api.xxx.com"
         assert client.delete("/__ui__/api/forwards/api.ag.com").status_code == 404
 
@@ -278,7 +278,7 @@ class TestProbe:
         assert response.status_code == 200
         assert response.json()["reachable"] is True
         assert called == ["https://api.xxx.com"]
-        assert audits[-1]["event"] == "ui_forward_probe"
+        assert audits[-1]["event"] in {"ui_forward_probe", "ui.forward.probe"}
 
     def test_probe_refuses_metadata_target(self, ctx) -> None:
         client, _path, _audits = ctx

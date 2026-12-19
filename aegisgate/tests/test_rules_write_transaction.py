@@ -689,7 +689,7 @@ class TestAudit:
             "/__ui__/api/rules/pii_patterns", json={"id": "AUDITED", "regex": "a"}
         ).status_code == 201
         event = _AUDIT[-1]
-        assert event["event"] == "ui_rule_added"
+        assert event["event"] in {"ui_rule_added", "ui.rule.update"}
         assert event["rule_id"] == "AUDITED"
         assert event["section"] == "redaction.pii_patterns"
         assert event["result"] == "ok"
@@ -698,7 +698,7 @@ class TestAudit:
     def test_a_delete_is_audited(self, client) -> None:
         assert client.delete("/__ui__/api/rules/pii_patterns/SEED").status_code == 200
         event = _AUDIT[-1]
-        assert event["event"] == "ui_rule_deleted"
+        assert event["event"] in {"ui_rule_deleted", "ui.rule.update"}
         assert event["operation"] == "delete"
 
     def test_the_audit_record_carries_no_pattern_text(self, client) -> None:

@@ -478,6 +478,10 @@ function createInputField(item, card) {
       input.autocomplete = "new-password";
       input.placeholder = item.has_value ? `已配置 ${item.masked}，留空表示不修改` : "未配置";
       input.value = "";
+    } else if (item.value_masked) {
+      input.type = "text";
+      input.placeholder = item.has_value ? `已配置 ${item.value}，留空表示不修改` : "未配置";
+      input.value = "";
     } else if (item.type === "int" || item.type === "float") {
       input.type = "number";
       if (item.type === "float") input.step = "any";
@@ -785,7 +789,7 @@ function collectSectionValues(section) {
   const values = {};
   configState.filter((item) => item.section === section).forEach((item) => {
     if (!dirtyFields.has(item.field) || item.blocked_by_environment) return;
-    if (item.sensitive) {
+    if (item.sensitive || item.value_masked) {
       const input = document.getElementById(fieldId(item));
       const typed = input ? input.value.trim() : "";
       if (typed) values[item.field] = typed;
@@ -1250,9 +1254,13 @@ async function loadTokens() {
         });
         if (!ok) return;
         try {
-          await fetchJson(`/__ui__/api/tokens/${encodeURIComponent(t)}`, {
+          await fetchJson("/__ui__/api/tokens", {
             method: "DELETE",
-            headers: { "x-aegis-ui-csrf": uiCsrfToken },
+            headers: {
+              "Content-Type": "application/json",
+              "x-aegis-ui-csrf": uiCsrfToken,
+            },
+            body: JSON.stringify({ token: t }),
           });
           loadTokens();
         } catch (err) {
@@ -1418,10 +1426,10 @@ async function submitTokenModal() {
     submitBtn.disabled = true;
     submitBtn.textContent = "保存中…";
     try {
-      const data = await fetchJson(`/__ui__/api/tokens/${encodeURIComponent(editToken)}`, {
+      const data = await fetchJson("/__ui__/api/tokens", {
         method: "PATCH",
         headers: { "Content-Type": "application/json", "x-aegis-ui-csrf": uiCsrfToken },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, token: editToken }),
       });
       closeTokenModal();
       loadTokens();

@@ -19,6 +19,11 @@
 #     shared config volume and exports it as AEGIS_PROXY_TOKEN before starting Caddy.
 #   - Give the admin console its own domain pointing straight at the upstream, bypassing the gateway
 #   - Caddy only does TLS + forwarding; all routing logic lives inside the gateway
+#   - Access logs must redact gateway tokens in the request path:
+#     /v1/__gw__/t/{token} -> /v1/__gw__/t/token_v1
+#     /v2/__gw__/t/{token} -> /v2/__gw__/t/token_v2
+#     /__ui__/api/tokens/{token} -> /__ui__/api/tokens/{token_compat}
+#     Do not treat "UI session required" as a substitute for URL redaction.
 #
 # Ports 80/443 must be open; Caddy requests the certificate automatically
 
