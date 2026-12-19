@@ -19,6 +19,8 @@
     disposition: "audit-disposition",
     min_risk: "audit-min-risk",
     tag: "audit-tag",
+    event: "audit-event",
+    request_id: "audit-request-id",
     q: "audit-q",
   };
 
@@ -33,6 +35,17 @@
       params.set(key, value);
     });
     return params;
+  }
+
+  function writeFiltersToUrl(params) {
+    const next = new URLSearchParams();
+    params.forEach((value, key) => {
+      if (key === "q" || key === "request_id" || key === "event" || key === "route") {
+        next.set(key, value);
+      }
+    });
+    const hash = next.toString() ? `#audit?${next.toString()}` : "#audit";
+    if (location.hash !== hash) history.replaceState(null, "", hash);
   }
 
   function riskClass(score) {
@@ -140,6 +153,7 @@
     }
     try {
       const params = readFilters();
+      writeFiltersToUrl(params);
       params.set("limit", "50");
       if (append && cursor !== null) params.set("cursor", String(cursor));
       const data = await fetchJson(`/__ui__/api/audit?${params.toString()}`);
@@ -204,11 +218,17 @@
     );
   }
 
-  function exportAudit(format) {
+  async function exportAudit(format) {
     const params = readFilters();
     params.set("format", format);
-    // A plain navigation keeps the session cookie and lets the browser handle
-    // the download; no blob juggling needed.
+    const preview = await fetchJson(`/__ui__/api/audit?${readFilters().toString()}&limit=1`);
+    const ok = await AegisUI.confirm({
+      title: "确认导出审计",
+      message: "导出包含当前筛选条件，可能含敏感摘要。不会导出请求正文。",
+      detail: `格式 ${format}；当前页可见 ${preview.items ? preview.items.length : 0} 条；截断=${preview.next_cursor ? "是" : "否"}`,
+      confirmLabel: "导出",
+    });
+    if (!ok) return;
     window.location.href = `/__ui__/api/audit/export?${params.toString()}`;
   }
 
@@ -253,16 +273,30 @@
         host.innerHTML = '<p class="audit-dim">该日期没有样本记录。</p>';
         return;
       }
+      const ok = await AegisUI.confirm({
+        title: "查看危险样本",
+        message: "样本可能包含敏感响应内容。默认只展示结构化摘要，展开前请确认。",
+        confirmLabel: "继续查看",
+        danger: true,
+      });
+      if (!ok) {
+        host.innerHTML = '<p class="audit-dim">已取消查看原文。</p>';
+        return;
+      }
       host.innerHTML = data.items
         .map((item) => {
           const payload = { ...item };
           delete payload._offset;
+          const raw = payload.raw || payload.response || payload.text;
+          delete payload.raw;
+          delete payload.response;
           return (
             `<details class="audit-sample">` +
             `<summary><span class="audit-ts">${escapeHtml(formatTs(item.ts))}</span>` +
             `<code>${escapeHtml(String(item.route || item.event || "—"))}</code>` +
             `${renderTags(item.security_tags)}</summary>` +
             `<pre class="audit-json">${escapeHtml(JSON.stringify(payload, null, 2))}</pre>` +
+            (raw ? `<p class="audit-dim">原文已单独确认后展示。</p><pre class="audit-json">${escapeHtml(String(raw))}</pre>` : "") +
             `</details>`
           );
         })
@@ -292,6 +326,18 @@
   bind("audit-more", "click", () => loadAudit(true));
   bind("audit-export-jsonl", "click", () => exportAudit("jsonl"));
   bind("audit-export-csv", "click", () => exportAudit("csv"));
+  document.querySelectorAll("[data-audit-range]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const hours = button.getAttribute("data-audit-range") === "24h" ? 24 : 1;
+      const until = new Date();
+      const since = new Date(until.getTime() - hours * 3600 * 1000);
+      const toLocal = (value) => value.toISOString().slice(0, 16);
+      const sinceNode = document.getElementById("audit-since");
+      const untilNode = document.getElementById("audit-until");
+      if (sinceNode) sinceNode.value = toLocal(since);
+      if (untilNode) untilNode.value = toLocal(until);
+    });
+  });
   bind("sample-load", "click", loadSamples);
   bind("audit-q", "keydown", (event) => {
     if (event.key === "Enter") {
