@@ -168,6 +168,25 @@ def test_apply_success_reports_truth_table_fields(client: TestClient) -> None:
     assert "session_fingerprint" in success
 
 
+def test_reload_none_is_not_treated_as_success(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = client.env_path.read_bytes()
+    monkeypatch.setattr(hot_reload, "reload_settings", lambda: None)
+    response = client.post("/__ui__/api/config", json={"values": {"log_level": "debug"}})
+    assert response.status_code in {409, 500, 503}
+    assert response.json()["ok"] is False
+    assert client.env_path.read_bytes() == original
+
+
+def test_leftover_transaction_backup_is_removed_on_next_apply(client: TestClient) -> None:
+    leftover = client.env_path.with_name(client.env_path.name + ".txn-backup")
+    leftover.write_text("stale-backup\n", encoding="utf-8")
+    response = client.post("/__ui__/api/config", json={"values": {"log_level": "debug"}})
+    assert response.status_code == 200
+    assert not leftover.exists()
+
+
 def test_failed_apply_is_audited(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AEGIS_LOG_LEVEL", "warning")
     response = client.post(
