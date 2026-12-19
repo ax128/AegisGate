@@ -71,6 +71,24 @@ def test_summary_marks_p95_as_bucket_estimate(collector: StatsCollector) -> None
     assert all(str(item.get("hour") or "") >= "2000-01-01T00" for item in series["items"])
 
 
+def test_closed_disposition_keeps_sanitize_and_review(collector: StatsCollector) -> None:
+    collector.observe_closed(
+        route_group="v1_chat",
+        status_code=200,
+        latency_seconds=0.01,
+        disposition="sanitize",
+    )
+    collector.observe_closed(
+        route_group="v1_chat",
+        status_code=200,
+        latency_seconds=0.01,
+        disposition="review",
+    )
+    closed = collector.snapshot()["closed"]
+    assert closed["disposition"]["sanitize"] == 1
+    assert closed["disposition"]["review"] == 1
+
+
 def test_token_route_labels_stay_closed() -> None:
     assert _observability_route_label("/v1/__gw__/t/secret/chat") == "token_v1"
     assert _observability_route_label("/v2/__gw__/t/secret/proxy") == "token_v2"
