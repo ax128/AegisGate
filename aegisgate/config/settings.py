@@ -1,6 +1,11 @@
-"""Runtime settings."""
+"""Runtime settings and fail-fast configuration validation."""
 
-from pydantic import Field
+from __future__ import annotations
+
+import importlib.util
+from typing import Literal
+
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -44,12 +49,12 @@ class Settings(BaseSettings):
     upstream_whitelist_url_list: str = ""
     # Directory the editor reads/writes docker-compose files in. Empty string = use config/compose/.
     compose_dir: str = ""
-    storage_backend: str = "sqlite"  # sqlite | redis | postgres
+    storage_backend: Literal["sqlite", "redis", "postgres"] = "sqlite"
     # Behaviour when the storage backend fails: block = reject the request (default),
     # forward = skip persisting mapping/audit records only. It does not change
     # filter verdicts or response-side block behaviour, and unregistered request
     # filters still fail closed.
-    storage_failure_action: str = "block"
+    storage_failure_action: Literal["block", "forward"] = "block"
     sqlite_db_path: str = (
         "logs/aegisgate.db"  # Under Docker, set to /tmp/aegisgate.db if logs is not writable
     )
@@ -87,7 +92,7 @@ class Settings(BaseSettings):
     strict_command_block_enabled: bool = False
     # high: full detection | medium (default): relaxed, high-risk hits + redaction only
     # | low: very relaxed, essentially redaction plus blocking of extreme risks
-    security_level: str = "medium"
+    security_level: Literal["low", "medium", "high"] = "medium"
     # Semantic re-check (response side, gray-zone gate).
     # Triggers only when risk_score falls inside (semantic_gray_low, semantic_gray_high) and runs
     # against the semantic service at semantic_service_url. With an empty URL it only records the
@@ -178,7 +183,7 @@ class Settings(BaseSettings):
     request_nonce_header: str = "x-aegis-nonce"
     request_replay_window_seconds: int = 300
     request_nonce_cache_size: int = 50000
-    nonce_cache_backend: str = "memory"  # memory | redis
+    nonce_cache_backend: Literal["memory", "redis"] = "memory"
 
     # v2 generic HTTP proxy (independent from v1 OpenAI-compatible filter chain)
     enable_v2_proxy: bool = True
@@ -240,6 +245,35 @@ class Settings(BaseSettings):
     request_pipeline_timeout_action: str = "block"
     # Admin endpoint rate limit: max requests per minute per client IP
     admin_rate_limit_per_minute: int = 30
+
+    @field_validator("storage_backend", mode="before")
+    @classmethod
+    def _normalize_storage_backend(cls, value: object) -> object:
+        # Keep the documented historical spelling while making the runtime
+        # branch unambiguous.
+        if isinstance(value, str) and value.strip().lower() == "postgresql":
+            return "postgres"
+        return value
+
+    @model_validator(mode="after")
+    def _validate_runtime_dependencies(self) -> "Settings":
+        if self.storage_backend == "redis" or self.nonce_cache_backend == "redis":
+            if importlib.util.find_spec("redis") is None:
+                raise ValueError(
+                    "Redis backend requested but the redis package is missing; "
+                    "install with `pip install \'aegisgate[redis]\'`"
+                )
+        if self.storage_backend == "postgres":
+            if not self.postgres_dsn.strip():
+                raise ValueError(
+                    "AEGIS_POSTGRES_DSN is required when AEGIS_STORAGE_BACKEND=postgres"
+                )
+            if importlib.util.find_spec("psycopg") is None:
+                raise ValueError(
+                    "PostgreSQL backend requested but psycopg is missing; "
+                    "install with `pip install \'aegisgate[postgres]\'`"
+                )
+        return self
 
 
 settings = Settings()

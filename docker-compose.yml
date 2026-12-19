@@ -5,6 +5,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        AEGIS_STORAGE_EXTRAS: "${AEGIS_STORAGE_EXTRAS:-}"
     container_name: aegisgate
     user: "10001:10001"
     security_opt:
@@ -17,8 +19,6 @@ services:
       - "18080"
     networks:
       - default
-      - cliproxy_net
-      - sub2api_net
     extra_hosts:
       - "host.docker.internal:host-gateway"
     env_file:
@@ -44,7 +44,9 @@ services:
       # takes precedence over port routing).
       # Format: token:service[:port], comma-separated. When port is omitted it defaults to token.
       # To rename or repoint: edit this variable and restart the gateway.
-      AEGIS_DOCKER_UPSTREAMS: "${AEGIS_DOCKER_UPSTREAMS:-8317:cli-proxy-api,8080:sub2api,3000:aiclient2api}"
+      # The base profile is standalone. Use docker-compose.integrations.yml
+      # when the external upstream networks are intentionally present.
+      AEGIS_DOCKER_UPSTREAMS: "${AEGIS_DOCKER_UPSTREAMS:-}"
     volumes:
       - ./logs:/app/logs:rw
       - ./config:/app/aegisgate/policies/rules:rw
@@ -52,11 +54,3 @@ services:
     tmpfs:
       - /tmp
     restart: unless-stopped
-
-networks:
-  cliproxy_net:
-    external: true
-    name: ${CLIPROXY_NETWORK:-cliproxyapi_default}
-  sub2api_net:
-    external: true
-    name: ${SUB2API_NETWORK:-sub2api-deploy_sub2api-network}

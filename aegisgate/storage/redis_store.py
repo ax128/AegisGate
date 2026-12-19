@@ -66,25 +66,40 @@ class RedisKVStore(KVStore):
         return decrypt_mapping(_to_str(payload))
 
     def consume_mapping(self, session_id: str, request_id: str) -> dict[str, str]:
+        """Consume a mapping with one atomic Redis operation.
+
+        GETDEL is preferred on modern Redis. ``register_script`` provides the
+        same atomic read/delete semantics on older Redis versions. A WATCH
+        conflict is fail-closed; there is deliberately no GET+DELETE fallback
+        that could let two consumers restore the same secret.
+        """
         key = self._mapping_key(session_id, request_id)
-        for _ in range(5):
-            pipe = self.client.pipeline()
-            try:
-                pipe.watch(key)
-                payload = pipe.get(key)
-                pipe.multi()
-                pipe.delete(key)
-                pipe.execute()
-                if not payload:
-                    return {}
-                return decrypt_mapping(_to_str(payload))
-            except redis_module.WatchError:
-                continue
-            finally:
-                pipe.reset()
-        payload = self.client.get(key)
-        if payload:
-            self.client.delete(key)
+        getdel = getattr(self.client, "getdel", None)
+        if callable(getdel):
+            payload = getdel(key)
+        else:
+            register_script = getattr(self.client, "register_script", None)
+            if callable(register_script):
+                script = register_script(
+                    "local value = redis.call('GET', KEYS[1]); "
+                    "if value then redis.call('DEL', KEYS[1]); end; "
+                    "return value"
+                )
+                payload = script(keys=[key])
+            else:
+                pipe = self.client.pipeline()
+                try:
+                    pipe.watch(key)
+                    payload = pipe.get(key)
+                    pipe.multi()
+                    pipe.delete(key)
+                    pipe.execute()
+                except redis_module.WatchError as exc:
+                    raise RuntimeError(
+                        "atomic Redis mapping consume failed after WATCH conflict"
+                    ) from exc
+                finally:
+                    pipe.reset()
         if not payload:
             return {}
         return decrypt_mapping(_to_str(payload))
