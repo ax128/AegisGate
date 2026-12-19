@@ -31,3 +31,8 @@ def config_dir() -> Path:
     if env:
         return Path(env).resolve()
     return (Path.cwd() / "config").resolve()
+
+
+def runtime_env_path() -> Path:
+    """The ``.env`` file Settings, hot reload, and the console all read and write."""
+    return config_dir() / ".env"

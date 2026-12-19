@@ -505,88 +505,106 @@ def register_ui_routes(app: FastAPI) -> None:
         return JSONResponse(content={"ok": True})
 
     def _env_etag() -> str:
-        from aegisgate.core.gateway_ui_config import _ENV_PATH
+        from aegisgate.core.gateway_ui_config import current_env_path
 
-        return etag_for_file(_ENV_PATH)
+        return etag_for_file(current_env_path())
+
+    def _config_audit(request: Request, event: str, result: object) -> None:
+        payload = result.payload() if hasattr(result, "payload") else {}
+        write_audit({
+            "event": event,
+            "legacy_event": "config_updated" if event == "ui.config.update" else None,
+            "event_schema_version": 1,
+            "route": str(request.url.path),
+            "actor_ip": request.client.host if request.client else "unknown",
+            "resource": "config",
+            "operation": "validate" if event.endswith("validate") else "update",
+            "result": payload.get("status"),
+            "transaction_id": payload.get("transaction_id"),
+            "updated_fields": sorted((payload.get("updated") or {}).keys()),
+            "restart_required": payload.get("restart_required") or [],
+            "old_etag": payload.get("old_etag"),
+            "new_etag": payload.get("new_etag"),
+        })
+
+    async def _read_config_body(request: Request) -> dict[str, object] | JSONResponse:
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse(status_code=400, content={"error": "invalid_json"})
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"error": "invalid_json"})
+        return body
+
+    def _transaction_response(result: object) -> JSONResponse:
+        response = JSONResponse(status_code=result.http_status, content=result.payload())
+        etag = result.new_etag or result.old_etag
+        if etag:
+            response.headers["ETag"] = etag
+        if result.error == "etag_mismatch":
+            response.headers["ETag"] = result.old_etag
+            body = result.payload()
+            body["current_etag"] = result.old_etag
+            response = JSONResponse(status_code=result.http_status, content=body)
+            response.headers["ETag"] = result.old_etag
+        return response
 
     @app.get("/__ui__/api/config")
     async def local_ui_config() -> JSONResponse:
         return with_etag(JSONResponse(content=_ui_config_payload()), _env_etag())
 
+    @app.post("/__ui__/api/config/validate")
+    async def local_ui_validate_config(request: Request) -> JSONResponse:
+        from aegisgate.core.config_transaction import run_config_transaction
+        from aegisgate.core.ui_etag import if_match_header
+
+        body = await _read_config_body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        result = run_config_transaction(
+            body.get("values"),
+            apply=False,
+            if_match=if_match_header(request),
+            require_if_match=True,
+        )
+        _config_audit(request, "ui.config.validate", result)
+        return _transaction_response(result)
+
+    @app.post("/__ui__/api/config/apply")
+    async def local_ui_apply_config(request: Request) -> JSONResponse:
+        from aegisgate.core.config_transaction import run_config_transaction
+        from aegisgate.core.ui_etag import if_match_header
+
+        body = await _read_config_body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        result = run_config_transaction(
+            body.get("values"),
+            apply=True,
+            if_match=if_match_header(request),
+            require_if_match=True,
+        )
+        if result.ok:
+            _config_audit(request, "ui.config.update", result)
+        return _transaction_response(result)
+
     @app.post("/__ui__/api/config")
     async def local_ui_update_config(request: Request) -> JSONResponse:
-        conflict = if_match_conflict(request, _env_etag())
-        if conflict is not None:
-            return conflict
-        try:
-            body = await request.json()
-        except Exception:
-            return JSONResponse(status_code=400, content={"error": "invalid_json"})
-        raw_values = body.get("values")
-        if not isinstance(raw_values, dict):
-            return JSONResponse(status_code=400, content={"error": "invalid_values"})
-        field_map = _ui_config_field_map()
-        env_updates: dict[str, str] = {}
-        updated_fields: dict[str, object] = {}
-        for field_name, raw_value in raw_values.items():
-            meta = field_map.get(str(field_name))
-            if meta is None:
-                return JSONResponse(status_code=400, content={"error": "invalid_field", "detail": str(field_name)})
-            # Secrets are never echoed to the browser, so an empty submission
-            # means "keep the stored value" rather than "clear it".
-            if meta.get("sensitive") and not str(raw_value or "").strip():
-                continue
-            try:
-                coerced = _coerce_config_value(meta, raw_value)
-            except ValueError:
-                return JSONResponse(
-                    status_code=400,
-                    content={
-                        "error": "invalid_field_value",
-                        "detail": f"invalid value for {field_name}",
-                    },
-                )
-            env_updates[str(meta["env"])] = _serialize_env_value(str(meta["type"]), coerced)
-            updated_fields[str(field_name)] = coerced
-        if not env_updates:
-            return with_etag(
-                JSONResponse(content={"ok": True, "updated": {}, "restart_required": [], "config": _ui_config_payload()}),
-                _env_etag(),
-            )
-        try:
-            _write_env_updates(env_updates)
-        except RuntimeError:
-            return JSONResponse(
-                status_code=500,
-                content={"error": "env_write_failed", "detail": "无法写入配置"},
-            )
-        from aegisgate.core.hot_reload import reload_settings
-        reload_settings()
-        # Fields pinned by hot_reload._IMMUTABLE_FIELDS were written to .env but
-        # are NOT live in this process. Tell the client so it can say so instead
-        # of reporting a hot reload that did not happen.
-        restart_fields = _restart_required_fields()
-        restart_required = sorted(f for f in updated_fields if f in restart_fields)
-        # H-20: Audit every successful configuration change for traceability.
-        write_audit({
-            "event": "config_updated",
-            "route": "/__ui__/api/config",
-            "actor_ip": request.client.host if request.client else "unknown",
-            "updated_fields": {
-                str(k): ("***" if field_map.get(str(k), {}).get("sensitive") else str(v))
-                for k, v in updated_fields.items()
-            },
-            "restart_required": restart_required,
-        })
-        return with_etag(JSONResponse(content={
-            "ok": True,
-            "updated": {
-                k: ("***" if field_map.get(str(k), {}).get("sensitive") else v)
-                for k, v in updated_fields.items()
-            },
-            "restart_required": restart_required,
-            "config": _ui_config_payload(),
-        }), _env_etag())
+        from aegisgate.core.config_transaction import run_config_transaction
+        from aegisgate.core.ui_etag import if_match_header
+
+        body = await _read_config_body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        result = run_config_transaction(
+            body.get("values"),
+            apply=True,
+            if_match=if_match_header(request),
+            require_if_match=False,
+        )
+        if result.ok:
+            _config_audit(request, "ui.config.update", result)
+        return _transaction_response(result)
 
     @app.get("/__ui__/api/docs/{doc_id}")
     async def local_ui_doc_content(doc_id: str) -> JSONResponse:

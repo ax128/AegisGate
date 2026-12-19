@@ -206,6 +206,13 @@ class TestCoercion:
         assert _coerce_config_value(meta, "true") is True
         assert _coerce_config_value(meta, "off") is False
 
+    def test_unknown_bool_is_rejected(self) -> None:
+        from aegisgate.core.gateway_ui_config import InvalidBooleanError
+
+        meta = self._meta("enable_redaction")
+        with pytest.raises(InvalidBooleanError):
+            _coerce_config_value(meta, "maybe")
+
 
 class TestSections:
     def test_payload_carries_section_metadata(self) -> None:

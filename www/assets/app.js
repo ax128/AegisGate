@@ -192,17 +192,28 @@ async function fetchJson(url, options = {}) {
   if (!response.ok) {
     let message = `HTTP ${response.status}`;
     let conflict = false;
+    let code = "";
+    let payload = null;
     try {
       const data = await response.json();
-      conflict = response.status === 409 && data.error === "etag_mismatch";
+      payload = data;
+      code = data.error || data.status || "";
+      conflict = response.status === 409 && (
+        data.error === "etag_mismatch" || data.status === "source_conflict"
+      );
       if (data.detail) message = data.detail;
       else if (data.error) message = data.error;
+      if (data.status === "degraded" && data.transaction_id) {
+        message = `${message}（transaction_id=${data.transaction_id}）`;
+      }
     } catch (_error) {
       // noop
     }
     const error = new Error(message);
     error.status = response.status;
     error.conflict = conflict;
+    error.code = code;
+    error.payload = payload;
     throw error;
   }
   if (resource) {
@@ -434,7 +445,12 @@ function createBoolButton(item, card) {
   button.setAttribute("aria-checked", item.value ? "true" : "false");
   button.setAttribute("aria-label", item.label);
   button.title = item.value ? "已开启" : "已关闭";
+  if (item.blocked_by_environment) {
+    button.disabled = true;
+    button.title = "该字段由进程环境变量覆盖，控制台不能改写。请修改 Compose 或进程环境后重启。";
+  }
   button.addEventListener("click", () => {
+    if (item.blocked_by_environment) return;
     const next = !findField(item.field).value;
     updateFieldValue(item.field, next, card);
     button.className = `bool-button ${next ? "on" : "off"}`;
@@ -474,6 +490,10 @@ function createInputField(item, card) {
     }
   }
   input.id = fieldId(item);
+  if (item.blocked_by_environment) {
+    input.disabled = true;
+    input.title = "该字段由进程环境变量覆盖，控制台不能改写。请修改 Compose 或进程环境后重启。";
+  }
   // Numbers stay strings here; the server coerces and range-checks them.
   const read = () => input.value;
   input.addEventListener("input", () => updateFieldValue(item.field, read(), card));
@@ -499,6 +519,12 @@ function buildFieldCard(item) {
   }
   if (item.pending_value !== undefined) {
     badges.push('<span class="field-badge pending" title="已写入 config/.env，但当前进程仍在使用旧值">待生效</span>');
+  }
+  if (item.source) {
+    badges.push(`<span class="field-badge" title="当前生效来源">${escapeHtml(item.source)}</span>`);
+  }
+  if (item.blocked_by_environment) {
+    badges.push('<span class="field-badge restart" title="进程环境变量优先于 config/.env，控制台保存不会覆盖该值">环境覆盖</span>');
   }
   // The reset only rewrites the form; the value still goes through the same
   // save, coercion and range check as anything typed by hand.
@@ -758,6 +784,7 @@ function showRestartBanner(sectionId, labels, alreadyWritten) {
 function collectSectionValues(section) {
   const values = {};
   configState.filter((item) => item.section === section).forEach((item) => {
+    if (!dirtyFields.has(item.field) || item.blocked_by_environment) return;
     if (item.sensitive) {
       const input = document.getElementById(fieldId(item));
       const typed = input ? input.value.trim() : "";
@@ -774,6 +801,11 @@ function collectSectionValues(section) {
 async function saveSection(section, statusId) {
   setStatus(statusId, "保存中…");
   try {
+    const values = collectSectionValues(section);
+    if (!Object.keys(values).length) {
+      setStatus(statusId, "没有需要保存的变更。");
+      return;
+    }
     const data = await fetchJson("/__ui__/api/config", {
       method: "POST",
       resource: "config",
@@ -781,12 +813,15 @@ async function saveSection(section, statusId) {
         "Content-Type": "application/json",
         "x-aegis-ui-csrf": uiCsrfToken,
       },
-      body: JSON.stringify({ values: collectSectionValues(section) }),
+      body: JSON.stringify({ values }),
     });
     const restartRequired = Array.isArray(data.restart_required) ? data.restart_required : [];
     const fieldMap = new Map(configState.map((item) => [item.field, item]));
     renderConfig(data.config);
-    if (restartRequired.length) {
+    if (data.status === "degraded") {
+      setStatus(statusId, `配置事务降级，请记录 ${data.transaction_id || ""}`, true);
+      AegisUI.toast(`配置未能确认恢复，transaction_id=${data.transaction_id || ""}`, "warn", { timeout: 10000 });
+    } else if (restartRequired.length || data.status === "pending_restart") {
       showRestartBanner(
         section,
         restartRequired.map((name) => (fieldMap.get(name) || {}).label || name),
@@ -803,6 +838,11 @@ async function saveSection(section, statusId) {
     // and reset the docs panel to its first document mid-read.
     await refreshOverview();
   } catch (error) {
+    if (error.code === "source_conflict") {
+      setStatus(statusId, "部分字段被进程环境覆盖，本次未写入", true);
+      AegisUI.toast(describeWriteError(error, "保存失败"), "warn", { timeout: 8000 });
+      return;
+    }
     if (error.conflict) {
       setStatus(statusId, "配置已被其他会话修改，已重新加载", true);
       AegisUI.toast(describeWriteError(error, "保存失败"), "warn", { timeout: 8000 });

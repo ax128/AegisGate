@@ -9,6 +9,12 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 
 ## [Unreleased]
 
+### Changed（WebUI 配置来源与保存事务）
+
+- 启动和热更新统一为进程环境变量 > `.env` > 默认值；`.env` 路径改由 `config_dir()` 解析。
+- 控制台配置保存改为锁内 ETag 校验、严格 Boolean 解析、按变更字段提交；进程环境覆盖字段返回 `source_conflict` 且不写盘。
+- `reload_settings()` 返回结构化结果；热更新失败会恢复原文件字节和权限，无法证明恢复时返回 `degraded`。
+
 ### Added（WebUI 阶段 0 契约冻结）
 
 - 新增 `WEBUI-API-CONTRACT.md`，冻结配置来源优先级、保存真值表、Token 兼容层、控制面事件命名、敏感字段矩阵和 `token_v1` / `token_v2` 观测标签。本变更不改运行时行为。

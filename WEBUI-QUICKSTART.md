@@ -113,6 +113,7 @@ curl -X POST http://127.0.0.1:18080/__ui__/api/rules/pii_patterns \
 | 端点 | `If-Match` | 不带该头时 |
 | --- | --- | --- |
 | `/__ui__/api/config`、`/__ui__/api/rules/*`、`/__ui__/api/rules_action_map`、`/__ui__/api/compose/*`、`/__ui__/api/redact_values` | **有则校验、无则放行** | 行为与加该头之前完全一致，既有脚本无需改动 |
+| `POST /__ui__/api/config/validate`、`POST /__ui__/api/config/apply` | **强制**，必须是具体的 ETag 值 | 直接拒绝 |
 | `PATCH /__ui__/api/request_redaction/settings` | **强制**，必须是具体的 ETag 值 | 直接拒绝 |
 
 这条端点强制要求是有意为之：它是新增端点，不存在早于该头的客户端；而它的每个操作都在重写调用方当时正看着的那份列表（relaxed 集成员、自定义规则物化、清理失效引用），"没带头就按当前内容写"在这里等同于盲写。
@@ -179,7 +180,7 @@ curl -X POST http://127.0.0.1:18080/__ui__/api/config \
 
 ### 4.1 哪些配置改完需要重启
 
-保存配置会写入 `config/.env` 并触发热更新，但安全关键项在启动时固定（`hot_reload._IMMUTABLE_FIELDS`），热更新不会生效。这类字段在配置页上带 **需重启** 徽章，保存后页面会给出提示条和「重启网关」按钮，不再报告一次并未发生的热重载。
+保存配置会写入运行时配置目录中的 `.env`（`AEGIS_CONFIG_DIR`，否则 `<cwd>/config/.env`）并触发热更新。有效值优先级与启动相同：进程环境变量 > `.env` > 默认值。被进程环境覆盖的字段在配置页只读；若请求仍提交这些字段，返回 `409 source_conflict` 且不写盘。控制台只提交本次变更字段。安全关键项在启动时固定（`hot_reload._IMMUTABLE_FIELDS`），热更新不会生效。这类字段在配置页上带 **需重启** 徽章，保存后页面会给出提示条和「重启网关」按钮，不再报告一次并未发生的热重载。
 
 配置页上可编辑、需要重启才生效的字段（即 `_IMMUTABLE_FIELDS` 的 26 项减去不在配置页开放的 `gateway_key`，共 25 项）：
 

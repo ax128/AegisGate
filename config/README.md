@@ -89,13 +89,13 @@ Docker 运行时挂载本目录。当前版本已支持对部分文件做轮询�
 
 用于调节 **settings** 中的项，如日志等级、安全档位、网关 key、上游超时等。
 
-- **唯一运行时入口**：AegisGate 只读取 `config/.env` 作为文件配置来源；仓库根目录 `.env` 不再作为运行时配置入口。
+- **唯一运行时入口**：AegisGate 只读取运行时配置目录中的 `.env` 作为文件配置来源（设置了 `AEGIS_CONFIG_DIR` 用该目录，否则 `<cwd>/config/.env`）；仓库根目录 `.env` 不再作为运行时配置入口。启动和热更新都遵守 **进程环境变量 > `.env` > 默认值**。
 - **首次使用**：推荐复制 `config/.env.example` 为 `config/.env` 固化参数；若不存在，Compose 仍可启动并使用应用默认值（`env_file` 为可选）：
   ```bash
   cp config/.env.example config/.env
   ```
 - 复制后可编辑 `config/.env`；更多可调项见 `config/.env.example` 内注释。
-- `docker-compose.yml` 的 `environment:` 已经设置的键在 `config/.env.example` 里保持注释，复制或自动生成的 `.env` 不会给它们赋值。可热更新的那些键（`AEGIS_HOST`、`AEGIS_PORT`、`AEGIS_ENV`、`AEGIS_ENABLE_LOCAL_PORT_ROUTING`、`AEGIS_LOCAL_PORT_ROUTING_HOST`、`AEGIS_SQLITE_DB_PATH`、`AEGIS_AUDIT_LOG_PATH`）因此不会在控制台保存时盖掉 Compose。`AEGIS_ENFORCE_LOOPBACK_ONLY` 启动后即固定，注释掉是为了不让示例里留下与 Compose 相反的赋值。裸机需要不同取值时再取消注释。
+- `docker-compose.yml` 的 `environment:` 已经设置的键在 `config/.env.example` 里保持注释，复制或自动生成的 `.env` 不会给它们赋值。这些键（含可为空串的 `AEGIS_UPSTREAM_BASE_URL`、`AEGIS_DOCKER_UPSTREAMS`）只要出现在进程环境中，就视为 Compose/进程环境覆盖：控制台对应字段只读，提交它们会返回 `source_conflict`。未注入的字段仍可保存。`AEGIS_ENFORCE_LOOPBACK_ONLY` 启动后即固定，注释掉是为了不让示例里留下与 Compose 相反的赋值。裸机需要不同取值时再取消注释。要改 Compose 注入值，应改 Compose 或进程环境并重启。
 
 常用示例：
 

@@ -13,9 +13,17 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="AEGIS_",
         extra="ignore",
-        env_file="config/.env",
         env_file_encoding="utf-8",
     )
+
+    def __init__(self, **values: object) -> None:
+        # Resolve at construction time so AEGIS_CONFIG_DIR and cwd stay aligned
+        # with hot reload and the console. A static "config/.env" ignored both.
+        if "_env_file" not in values:
+            from aegisgate.config.paths import runtime_env_path
+
+            values["_env_file"] = str(runtime_env_path())
+        super().__init__(**values)
 
     app_name: str = "AegisGate"
     env: str = "dev"
