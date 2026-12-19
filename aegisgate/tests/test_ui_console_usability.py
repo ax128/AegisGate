@@ -279,7 +279,9 @@ def html() -> str:
 
 @pytest.fixture(scope="module")
 def app_js() -> str:
-    return (_WWW / "assets" / "app.js").read_text(encoding="utf-8")
+    assets = _WWW / "assets"
+    names = ("app.js", "config.js", "overview.js", "observability.js", "rules.js", "resources.js", "boot.js")
+    return "\n".join((assets / name).read_text(encoding="utf-8") for name in names)
 
 
 class TestFirstRunPath:
@@ -321,7 +323,10 @@ class TestFeedbackSurfaces:
     ) -> None:
         """loadBootstrap re-rendered every panel and reset the docs viewer."""
         save = app_js[app_js.index("async function saveSection") :]
-        save = save[: save.index("\nfunction setActiveNav")]
+        next_fn = save.find("\nfunction ", 1)
+        next_async = save.find("\nasync function ", 1)
+        ends = [idx for idx in (next_fn, next_async) if idx != -1]
+        save = save[: min(ends)] if ends else save
         assert "loadBootstrap()" not in save
         assert "refreshOverview()" in save
 

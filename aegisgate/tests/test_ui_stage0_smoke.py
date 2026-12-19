@@ -18,7 +18,7 @@ from aegisgate.core import gateway, gateway_keys, gateway_ui_config, gateway_ui_
 
 _FAKE_GATEWAY_KEY = "fake-ui-stage0-smoke-key"
 _USER_AGENT = "stage0-smoke"
-_WWW = Path(__file__).resolve().parents[2] / "www" / "assets" / "app.js"
+_WWW = Path(__file__).resolve().parents[2] / "www" / "assets"
 
 
 def _ui_app() -> FastAPI:
@@ -147,7 +147,7 @@ def test_stage0_console_smoke_login_save_conflict_mask_restart_logout(
 
 
 def test_stage0_frontend_hooks_cover_smoke_path() -> None:
-    source = _WWW.read_text(encoding="utf-8")
+    source = "\n".join((_WWW / name).read_text(encoding="utf-8") for name in ("app.js", "config.js", "overview.js", "boot.js"))
     required = (
         "dirtyFields.has(item.field)",
         "source_conflict",

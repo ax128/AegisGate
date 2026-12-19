@@ -429,11 +429,11 @@ class TestNoClientSideDerivation:
     """The badge must be a render of the server's answer, not a second opinion."""
 
     def test_badges_read_effective_surfaces_directly(self) -> None:
-        js = _APP_JS.read_text(encoding="utf-8")
+        js = "\n".join((_APP_JS.parent / name).read_text(encoding="utf-8") for name in ("app.js", "config.js", "overview.js", "observability.js", "rules.js", "resources.js", "boot.js"))
         assert "rule.effective_surfaces[surface.id]" in js
 
     def test_the_panel_never_recomputes_relaxed_membership(self) -> None:
-        js = _APP_JS.read_text(encoding="utf-8")
+        js = "\n".join((_APP_JS.parent / name).read_text(encoding="utf-8") for name in ("app.js", "config.js", "overview.js", "observability.js", "rules.js", "resources.js", "boot.js"))
         panel = js[js.index("// ─── Request-side redaction"):]
         # Reading `relaxed_member` / `relaxed_reference` to draw a column or word
         # a dialog is fine; testing membership against an id list in the browser
@@ -446,7 +446,7 @@ class TestNoClientSideDerivation:
         assert "relaxed_ids_explicit.filter" not in panel
 
     def test_the_stats_card_states_the_real_measure(self) -> None:
-        js = _APP_JS.read_text(encoding="utf-8")
+        js = "\n".join((_APP_JS.parent / name).read_text(encoding="utf-8") for name in ("app.js", "config.js", "overview.js", "observability.js", "rules.js", "resources.js", "boot.js"))
         assert "管道层去重后的敏感值替换数（含 PII 与 field 规则，统计期内）" in js
         assert "唯一敏感值个数" in js
         assert "不含 V1 转发层替换、V2 替换与精确值替换" in js

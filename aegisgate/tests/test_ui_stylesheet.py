@@ -164,7 +164,7 @@ class TestContentSecurityPolicy:
 
     @pytest.mark.parametrize(
         "name",
-        ["index.html", "login.html", "assets/app.js", "assets/audit.js", "assets/ui-kit.js"],
+        ["index.html", "login.html", "assets/app.js", "assets/config.js", "assets/overview.js", "assets/observability.js", "assets/rules.js", "assets/resources.js", "assets/audit.js", "assets/boot.js", "assets/ui-kit.js"],
     )
     def test_no_inline_style_attributes(self, name: str) -> None:
         text = (_CSS_PATH.parents[1] / name).read_text(encoding="utf-8")
@@ -198,7 +198,7 @@ class TestMarkupSemantics:
 class TestScriptSemantics:
     @pytest.fixture(scope="class")
     def js(self) -> str:
-        return (_CSS_PATH.parent / "app.js").read_text(encoding="utf-8")
+        return "\n".join((_CSS_PATH.parent / name).read_text(encoding="utf-8") for name in ("app.js", "config.js", "overview.js", "observability.js", "rules.js", "resources.js", "boot.js"))
 
     def test_boolean_control_is_announced_as_a_switch(self, js: str) -> None:
         assert 'setAttribute("role", "switch")' in js

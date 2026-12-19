@@ -340,7 +340,9 @@ def _callback_body(src: str, registration: str) -> str:
 
 
 def _app_js() -> str:
-    return _APP_JS.read_text(encoding="utf-8")
+    assets = _APP_JS.parent
+    names = ("app.js", "config.js", "overview.js", "observability.js", "rules.js", "resources.js", "boot.js")
+    return "\n".join((assets / name).read_text(encoding="utf-8") for name in names)
 
 
 def _audit_js() -> str:
