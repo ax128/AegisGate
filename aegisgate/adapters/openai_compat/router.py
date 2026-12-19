@@ -6,6 +6,7 @@ import copy
 import json
 import logging
 import asyncio
+import threading as _threading
 import re
 import time
 import uuid
@@ -35,6 +36,7 @@ from aegisgate.adapters.openai_compat.compat_bridge import (
     passthrough_responses_output,
 )
 from aegisgate.adapters.openai_compat import execution_common, renderers, stream_transport
+from aegisgate.adapters.openai_compat.stream_state_machine import StreamProbeState
 from aegisgate.adapters.openai_compat.forwarding_classifier import (
     classify_forwarding_intent,
 )
@@ -151,6 +153,7 @@ from aegisgate.core.semantic import SemanticServiceClient
 from aegisgate.policies.policy_engine import PolicyEngine
 from aegisgate.util.debug_excerpt import debug_log_original, info_log_sanitized
 from aegisgate.util.logger import logger
+from aegisgate.util.masking import safe_url_for_log
 from aegisgate.util.redaction_whitelist import normalize_whitelist_keys
 
 
@@ -213,8 +216,6 @@ _REDACT_ONLY_FILTERS = frozenset({"exact_value_redaction", "redaction", "restora
 # tools=[] is sent.  We cache them here keyed by conversation ID so later
 # turns can restore them.
 # ---------------------------------------------------------------------------
-import threading as _threading
-
 _TOOLS_CACHE_MAX_CONVERSATIONS = 256
 _TOOLS_CACHE_TTL_S = 600  # 10 minutes
 
@@ -799,8 +800,8 @@ async def _build_passthrough_stream_response(
             else:
                 yield _stream_error_sse_chunk(detail, code=reason)
                 yield _stream_done_sse_chunk()
-        except Exception as exc:  # pragma: no cover - fail-safe
-            detail = f"gateway_internal_error: {exc}"
+        except Exception:  # pragma: no cover - fail-safe
+            detail = "gateway_internal_error"
             ctx.response_disposition = "block"
             ctx.disposition_reasons.append("gateway_internal_error")
             ctx.enforcement_actions.append("upstream:gateway_internal_error")
@@ -3254,8 +3255,12 @@ def _error_response(
     ctx.response_disposition = "block"
     ctx.disposition_reasons.append(reason)
     ctx.enforcement_actions.append(f"upstream:{reason}")
-    # Guarantee the agent side receives a non-empty reason (error + detail)
-    detail_str = ((detail or "").strip() or reason)[:600]
+    # Upstream responses and transport exceptions can contain provider text or
+    # URLs with credentials. Expose only the stable gateway reason to clients.
+    if reason.startswith("upstream_"):
+        detail_str = reason
+    else:
+        detail_str = ((detail or "").strip() or reason)[:600]
     try:
         _write_audit_event(ctx, boundary=boundary)
     except Exception as exc:  # pragma: no cover - operational guard
@@ -3455,7 +3460,7 @@ async def _execute_chat_stream_once(
         logger.info(
             "chat stream bypassed filters request_id=%s upstream=%s",
             ctx.request_id,
-            prepared.upstream_base,
+            safe_url_for_log(prepared.upstream_base),
         )
         opened_bypass = await _open_pinned_stream(
             url=prepared.upstream_url,
@@ -3566,11 +3571,12 @@ async def _execute_chat_stream_once(
         return opened
 
     async def guarded_generator() -> AsyncGenerator[bytes, None]:
-        stream_window = ""
-        pending_frames: list[bytes] = []
-        chunk_count = 0
+        stream_state = StreamProbeState(max_window_chars=_STREAM_WINDOW_MAX_CHARS)
+        stream_window = stream_state.window
+        pending_frames = stream_state.pending_frames
+        chunk_count = stream_state.chunk_count
         emitted_content_chunks = 0
-        last_probed_chunk = 0
+        last_probed_chunk = stream_state.last_probed_chunk
         saw_tool_call_chunk = False
         accumulated_tool_calls: dict[tuple[int, int], dict[str, Any]] = {}
         saw_terminal_chunk = False
@@ -3605,7 +3611,8 @@ async def _execute_chat_stream_once(
                             chunk_count=chunk_count,
                             force_semantic=True,
                         )
-                        last_probed_chunk = chunk_count
+                        stream_state.mark_probed()
+                        last_probed_chunk = stream_state.last_probed_chunk
                         if decision:
                             blocked_reason = decision
                             logger.info(
@@ -3645,8 +3652,8 @@ async def _execute_chat_stream_once(
                 is_content_event = bool(chunk_text or tool_calls)
 
                 if chunk_text:
-                    stream_window = _trim_stream_window(stream_window, chunk_text)
-                    chunk_count += 1
+                    stream_window = stream_state.append_content(chunk_text)
+                    chunk_count = stream_state.chunk_count
 
                 if tool_calls:
                     saw_tool_call_chunk = True
@@ -3657,7 +3664,7 @@ async def _execute_chat_stream_once(
                     )
 
                 if is_content_event:
-                    pending_frames.append(line)
+                    stream_state.hold(line)
 
                 should_probe = bool(tool_calls) or bool(
                     chunk_text
@@ -3678,7 +3685,8 @@ async def _execute_chat_stream_once(
                         chunk_count=chunk_count,
                         tool_calls=tool_calls,
                     )
-                    last_probed_chunk = chunk_count
+                    stream_state.mark_probed()
+                    last_probed_chunk = stream_state.last_probed_chunk
                     if decision:
                         blocked_reason = decision
                         logger.info(
@@ -3911,8 +3919,8 @@ async def _execute_chat_stream_once(
             )
             yield _stream_error_sse_chunk(detail, code=reason)
             yield _stream_done_sse_chunk()
-        except Exception as exc:  # pragma: no cover - fail-safe
-            detail = f"gateway_internal_error: {exc}"
+        except Exception:  # pragma: no cover - fail-safe
+            detail = "gateway_internal_error"
             ctx.response_disposition = "block"
             ctx.disposition_reasons.append("gateway_internal_error")
             ctx.enforcement_actions.append("upstream:gateway_internal_error")
@@ -4042,7 +4050,7 @@ async def _execute_responses_stream_once(
         logger.info(
             "responses stream bypassed filters request_id=%s upstream=%s",
             ctx.request_id,
-            prepared.upstream_base,
+            safe_url_for_log(prepared.upstream_base),
         )
         opened_bypass = await _open_pinned_stream(
             url=prepared.upstream_url,
@@ -4536,8 +4544,8 @@ async def _execute_responses_stream_once(
             )
             yield _stream_error_sse_chunk(detail, code=reason)
             yield _stream_done_sse_chunk()
-        except Exception as exc:  # pragma: no cover - fail-safe
-            detail = f"gateway_internal_error: {exc}"
+        except Exception:  # pragma: no cover - fail-safe
+            detail = "gateway_internal_error"
             ctx.response_disposition = "block"
             ctx.disposition_reasons.append("gateway_internal_error")
             ctx.enforcement_actions.append("upstream:gateway_internal_error")
@@ -4684,7 +4692,7 @@ async def _execute_chat_once(
         logger.info(
             "chat completion bypassed filters request_id=%s upstream=%s",
             ctx.request_id,
-            upstream_base,
+            safe_url_for_log(upstream_base),
         )
         return passthrough_chat_response(
             upstream_body,
@@ -4798,13 +4806,15 @@ async def _execute_chat_once(
                 connect_urls=connect_urls,
                 host_header=host_header,
             )
-        except RuntimeError as exc:
-            logger.error("upstream unreachable request_id=%s error=%s", ctx.request_id, exc)
+        except RuntimeError:
+            logger.error(
+                "upstream unreachable request_id=%s", ctx.request_id
+            )
             return execution_common.Finish(
                 _error_response(
                     status_code=502,
                     reason="upstream_unreachable",
-                    detail=str(exc),
+                    detail="upstream_unreachable",
                     ctx=ctx,
                     boundary=boundary,
                 )
@@ -5071,7 +5081,7 @@ async def _execute_responses_once(
         logger.info(
             "responses endpoint bypassed filters request_id=%s upstream=%s",
             ctx.request_id,
-            upstream_base,
+            safe_url_for_log(upstream_base),
         )
         return passthrough_responses_output(
             upstream_body,
@@ -5876,8 +5886,8 @@ async def _execute_messages_stream_once(
                 detail,
             )
             yield _stream_messages_error_sse_chunk(detail, code=reason)
-        except Exception as exc:  # pragma: no cover - fail-safe
-            detail = f"gateway_internal_error: {exc}"
+        except Exception:  # pragma: no cover - fail-safe
+            detail = "gateway_internal_error"
             ctx.response_disposition = "block"
             ctx.disposition_reasons.append("gateway_internal_error")
             ctx.enforcement_actions.append("upstream:gateway_internal_error")
@@ -6211,8 +6221,8 @@ async def _execute_generic_stream_once(
         logger.debug(
             "generic stream upstream request_id=%s base=%s url=%s",
             ctx.request_id,
-            upstream_base,
-            upstream_url,
+            safe_url_for_log(upstream_base),
+            safe_url_for_log(upstream_url),
         )
     except ValueError as exc:
         logger.warning(
@@ -6274,8 +6284,8 @@ async def _execute_generic_stream_once(
                 )
                 yield _stream_error_sse_chunk(detail, code=reason)
                 yield _stream_done_sse_chunk()
-            except Exception as exc:  # pragma: no cover - fail-safe
-                detail = f"gateway_internal_error: {exc}"
+            except Exception:  # pragma: no cover - fail-safe
+                detail = "gateway_internal_error"
                 ctx.response_disposition = "block"
                 ctx.disposition_reasons.append("gateway_internal_error")
                 ctx.enforcement_actions.append("upstream:gateway_internal_error")
@@ -6542,8 +6552,8 @@ async def _execute_generic_stream_once(
             )
             yield _stream_error_sse_chunk(detail, code=reason)
             yield _stream_done_sse_chunk()
-        except Exception as exc:  # pragma: no cover - fail-safe
-            detail = f"gateway_internal_error: {exc}"
+        except Exception:  # pragma: no cover - fail-safe
+            detail = "gateway_internal_error"
             ctx.response_disposition = "block"
             ctx.disposition_reasons.append("gateway_internal_error")
             ctx.enforcement_actions.append("upstream:gateway_internal_error")
@@ -6595,8 +6605,8 @@ async def _execute_generic_once(
         logger.debug(
             "generic proxy upstream request_id=%s base=%s url=%s",
             ctx.request_id,
-            upstream_base,
-            upstream_url,
+            safe_url_for_log(upstream_base),
+            safe_url_for_log(upstream_url),
         )
     except ValueError as exc:
         logger.warning(
@@ -6960,12 +6970,12 @@ async def _execute_multipart_once(
         )
         upstream_url = _build_upstream_url(request_path, upstream_base)
         connect_urls = _build_connect_urls_for_path(request_path, connect_bases)
-    except ValueError as exc:
-        logger.warning("invalid upstream base request_id=%s error=%s", request_id, exc)
+    except ValueError:
+        logger.warning("invalid upstream base request_id=%s", request_id)
         return _error_response(
             status_code=400,
             reason="invalid_upstream_base",
-            detail=str(exc),
+            detail="invalid_upstream_base",
             ctx=ctx,
             boundary=boundary,
         )

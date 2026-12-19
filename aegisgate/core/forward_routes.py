@@ -43,11 +43,32 @@ _GATEWAY_COOKIE_PREFIX = "aegis_ui_"
 _PATH_SAFE = "/:@!$&'()*+,;=-._~"
 
 
-# Request methods whose body the security boundary already sizes against its cap.
-_BOUNDARY_SIZED_METHODS = frozenset({"POST", "PUT", "PATCH"})
-
 # Response headers the serving stack writes itself; see _build_client_response_headers.
 _SERVER_OWNED_RESPONSE_HEADERS = frozenset({"date", "server"})
+
+
+class _RequestBodyTooLarge(Exception):
+    """Raised while streaming when the actual body exceeds the boundary cap."""
+
+
+async def _bounded_request_stream(
+    request: Request,
+    *,
+    max_bytes: int,
+) -> AsyncIterator[bytes]:
+    """Relay a known-length body without caching it in process memory."""
+    total = 0
+    boundary = getattr(request.state, "security_boundary", None)
+    async for chunk in request.stream():
+        total += len(chunk)
+        if max_bytes > 0 and total > max_bytes:
+            if isinstance(boundary, dict):
+                boundary["request_body_size"] = total
+                boundary["rejected_reason"] = "request_body_too_large"
+            raise _RequestBodyTooLarge
+        if isinstance(boundary, dict):
+            boundary["request_body_size"] = total
+        yield chunk
 
 
 def _build_forward_headers(request: Request) -> dict[str, str]:
@@ -153,8 +174,9 @@ def _upstream_url(rule: Any, path: str, query: str) -> str:
 
 
 def _unreachable_response(exc: httpx.HTTPError) -> JSONResponse:
-    detail = (str(exc) or "").strip() or "connection_failed_or_timeout"
-    logger.warning("forward upstream unreachable error=%s", detail)
+    logger.warning(
+        "forward upstream unreachable error_type=%s", type(exc).__name__
+    )
     # Same shape as v2's upstream_unreachable, without the exception text: on a
     # public forward domain it would hand internal addresses to any client.
     return JSONResponse(
@@ -357,30 +379,37 @@ async def _request_content(
 ) -> tuple[Any, dict[str, str], Response | None]:
     """What to send upstream as the body, extra headers for it, or a 413.
 
-    With ``Content-Length`` the body is streamed straight through under that
-    length, so a large upload is never held in memory. A chunked body without a
-    length is buffered, bounded by the boundary's cap for this request. The
-    boundary only sizes POST/PUT/PATCH bodies itself, so for every other method
-    both the declared length and the chunked body are held to that cap here.
-    Anything else has no body.
+    With ``Content-Length`` the body is streamed straight through under the
+    boundary cap, so a large upload is never held in memory. A chunked body
+    without a length is buffered, bounded by the boundary's cap for this
+    request. The boundary only sizes POST/PUT/PATCH bodies itself, so for every
+    other method both the declared length and the chunked body are held to that
+    cap here. Anything else has no body.
     """
     from aegisgate.core.gateway_auth import _blocked_response
 
     cap = _body_cap(request)
     content_length = (request.headers.get("content-length") or "").strip()
     if content_length:
-        if request.method.upper() not in _BOUNDARY_SIZED_METHODS:
-            try:
-                declared = int(content_length)
-            except ValueError:
-                return None, {}, _blocked_response(
-                    status_code=400, reason="invalid_content_length"
-                )
-            if cap > 0 and declared > cap:
-                return None, {}, _blocked_response(
-                    status_code=413, reason="request_body_too_large"
-                )
-        return request.stream(), {"Content-Length": content_length}, None
+        try:
+            declared = int(content_length)
+        except ValueError:
+            return None, {}, _blocked_response(
+                status_code=400, reason="invalid_content_length"
+            )
+        if declared < 0:
+            return None, {}, _blocked_response(
+                status_code=400, reason="invalid_content_length"
+            )
+        if cap > 0 and declared > cap:
+            return None, {}, _blocked_response(
+                status_code=413, reason="request_body_too_large"
+            )
+        return (
+            _bounded_request_stream(request, max_bytes=cap),
+            {"Content-Length": content_length},
+            None,
+        )
     if "chunked" not in (request.headers.get("transfer-encoding") or "").lower():
         return b"", {}, None
     body = bytearray()
@@ -402,7 +431,9 @@ async def _relay_body(upstream: Any) -> AsyncIterator[bytes]:
         async for chunk in upstream.aiter_raw():
             yield chunk
     except httpx.HTTPError as exc:
-        logger.warning("forward upstream stream interrupted error=%s", exc)
+        logger.warning(
+            "forward upstream stream interrupted error_type=%s", type(exc).__name__
+        )
     finally:
         await upstream.aclose()
 
@@ -438,7 +469,10 @@ def _audit_passthrough(request: Request, rule: Any, path: str, status_code: int)
     try:
         write_audit(record)
     except Exception as exc:  # pragma: no cover - operational guard
-        logger.warning("forward passthrough audit write failed error=%s", exc)
+        logger.warning(
+            "forward passthrough audit write failed error_type=%s",
+            type(exc).__name__,
+        )
 
 
 def audit_boundary_rejection(request: Request, status_code: int) -> None:
@@ -480,6 +514,8 @@ def audit_boundary_rejection(request: Request, status_code: int) -> None:
 
 
 async def _forward_request(request: Request, rule: Any) -> Response:
+    from aegisgate.core.gateway_auth import _blocked_response
+
     path = _upstream_path(request)
     # From the scope, not request.url: Starlette rebuilds request.url from the
     # *decoded* path, so a %3F in it would swallow the real query string.
@@ -510,6 +546,9 @@ async def _forward_request(request: Request, rule: Any) -> Response:
             extensions=extensions,
         )
         upstream = await client.send(upstream_request, stream=True)
+    except _RequestBodyTooLarge:
+        _audit_passthrough(request, rule, path, 413)
+        return _blocked_response(status_code=413, reason="request_body_too_large")
     except httpx.HTTPError as exc:
         _audit_passthrough(request, rule, path, 502)
         return _unreachable_response(exc)

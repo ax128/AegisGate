@@ -121,7 +121,7 @@ Responses are scored by multiple filters (injection detector, anomaly detector, 
 Not for baseline protection. Regex-based detection, redaction, response sanitization, and routing safeguards run locally. The optional semantic-review stage is gray-zone gated (by `AEGIS_SEMANTIC_GRAY_LOW/HIGH`); when enabled, the gateway queries `AEGIS_SEMANTIC_SERVICE_URL` only for gray-zone cases. If the URL is empty, those gray-zone cases record `semantic_service_unconfigured` and continue without semantic escalation. The repository still ships local TF-IDF assets and training scripts for offline experiments (not wired into the default gateway path).
 
 **How do I deploy AegisGate?**
-The recommended method is Docker Compose. With the stock `docker-compose.yml`, create the referenced external networks first (`cliproxyapi_default` and `sub2api-deploy_sub2api-network`), then run `docker compose up -d --build`. The gateway runs on port 18080 with a built-in web management console at `/__ui__/login`. It supports SQLite (default), Redis, or PostgreSQL as storage backends. For production, place Caddy or nginx in front for TLS termination.
+The recommended method is Docker Compose. The stock `docker-compose.yml` is standalone and uses SQLite without external networks or upstream tokens. The gateway runs on port 18080 with a built-in web management console at `/__ui__/login`. Redis and PostgreSQL require an image built with the matching optional extra; explicit external-upstream overlays are documented in `docs/deployment-capabilities.md`. For production, place Caddy or nginx in front for TLS termination.
 
 
 ## Getting Started
@@ -131,10 +131,7 @@ The recommended method is Docker Compose. With the stock `docker-compose.yml`, c
 ```bash
 git clone https://github.com/ax128/AegisGate.git
 cd AegisGate
-# The stock compose file references these external Docker networks by default.
-# Create them first, or override/remove those network attachments for your setup.
-docker network create cliproxyapi_default || true
-docker network create sub2api-deploy_sub2api-network || true
+# The stock compose file is standalone: no external networks or upstream tokens.
 docker compose up -d --build
 ```
 
@@ -191,8 +188,8 @@ rewritten file would not take effect.
 
 Notes:
 
-- The stock `docker-compose.yml` is not a fully standalone "single container only" compose file: it joins external Docker networks for CLIProxyAPI and Sub2API by default.
-- The same compose file also sets `AEGIS_DOCKER_UPSTREAMS=8317:cli-proxy-api,8080:sub2api,3000:aiclient2api`. These startup-injected Docker service mappings take precedence over numeric host-port fallback for the same token.
+- The stock `docker-compose.yml` is standalone: it uses Compose's internal network and does not inject Docker-upstream tokens.
+- For CLIProxyAPI, Sub2API, or AIClient-2-API integration, create the provider's external network and apply the matching `docker-compose.integrations.<provider>.yml` overlay. Those overlays explicitly enable the corresponding `AEGIS_DOCKER_UPSTREAMS` mapping.
 
 ### Local Development (No Docker)
 
@@ -284,9 +281,9 @@ Client → http://<gateway-ip>:18080/v1/__gw__/t/{port}/... → localhost:{port}
 
 Docker-specific notes:
 
-- The stock compose file already injects `8317:cli-proxy-api`, `8080:sub2api`, and `3000:aiclient2api` via `AEGIS_DOCKER_UPSTREAMS`.
-- Those injected mappings only work if the AegisGate container can resolve and reach the upstream service name on a shared Docker network.
-- The stock compose file ships external network attachments for CLIProxyAPI and Sub2API only. If you want `3000:aiclient2api` to work as a Docker service mapping, add the appropriate network wiring yourself or override/remove that mapping and use host-port routing instead.
+- The stock compose file does not inject `AEGIS_DOCKER_UPSTREAMS`; numeric host-port routing remains the default integration path.
+- Provider overlays add the required external network and service mapping only when that integration is intentionally enabled.
+- If multiple provider overlays are combined, set `AEGIS_DOCKER_UPSTREAMS` explicitly with all matching mappings and ensure every referenced external network exists.
 
 ### Scenario 2: Remote Upstream
 
@@ -466,8 +463,8 @@ Operational endpoints (no filter pipeline):
 
 | Endpoint | Purpose |
 |----------|---------|
-| `GET\|HEAD /health` | Liveness. Returns `status`, plus `pid` and `instance` so two replicas behind one address are distinguishable |
-| `GET\|HEAD /ready` | Readiness. Returns `checks` and `degraded_checks`; see [Getting Started](#docker-compose-recommended) for why a stale rules file is reported without failing readiness |
+| `GET\|HEAD /health` | Liveness. Returns `status`, `deployment_mode=single_process`, plus `pid` and `instance` so two replicas behind one address are distinguishable |
+| `GET\|HEAD /ready` | Readiness. Returns `deployment_mode=single_process`, `checks` and `degraded_checks`; see [Getting Started](#docker-compose-recommended) for why a stale rules file is reported without failing readiness |
 | `GET /metrics` | Prometheus scrape target. Only present with the `observability` extra installed, and it has no dedicated auth layer |
 | `POST /__gw__/register\|lookup\|unregister\|add\|remove` | Token administration. Each call takes `gateway_key` in the JSON body; keep them off the public internet |
 | `GET /__ui__/...` | Admin console and its JSON API. Loopback-only by default |
@@ -808,7 +805,9 @@ Keys that `docker-compose.yml` sets under `environment:` stay commented in [`con
 | `AEGIS_STRICT_COMMAND_BLOCK_ENABLED` | `false` | Force-block on dangerous command match |
 | `AEGIS_MAX_REQUEST_BODY_BYTES` | `12000000` | Maximum JSON request body size in bytes on v1 routes |
 | `AEGIS_MAX_MULTIPART_BODY_BYTES` | `60000000` | Maximum body size for the multipart routes (`/v1/files`, `/v1/images/edits`, `/v1/images/variations`) |
-| `AEGIS_V2_MAX_REQUEST_BODY_BYTES` | `64000000` | Maximum request body size on v2 token routes (multimodal payloads exceed the v1 JSON limit) |
+| `AEGIS_V2_MAX_REQUEST_BODY_BYTES` | `64000000` | Maximum request body size on v2 token routes; enforced for every HTTP method |
+| `AEGIS_V2_MAX_RESPONSE_BODY_BYTES` | `16000000` | Maximum decoded bytes buffered for a non-streaming v2 upstream response |
+| `AEGIS_V2_POOL_TIMEOUT_SECONDS` | `10` | Maximum seconds waiting for a v2 connection-pool slot; independent from read timeout |
 | `AEGIS_ENABLE_GATEWAY_FORWARD` | `false` | Enable whole-domain (Host-based) forwarding via `config/gw_forwards.json`. Restart required |
 | `AEGIS_FORWARD_ALLOW_PUBLIC_BASELINE_OFF` | `false` | Allow an `expose: public` forward rule to turn the baseline redaction filters off. Restart required |
 | `AEGIS_GW_FORWARDS_PATH` | `config/gw_forwards.json` | Forward-rule file path |
@@ -827,8 +826,10 @@ Keys that `docker-compose.yml` sets under `environment:` stay commented in [`con
 | `AEGIS_GATEWAY_KEY` | _(file)_ | Overrides `config/aegis_gateway.key` (Docker/CI). Authenticates every `/__gw__/*` admin call and the console login |
 | `AEGIS_ENCRYPTION_KEY` | _(auto)_ | Fernet key for redaction-mapping storage; generated into `config/aegis_fernet.key` (chmod 600) when empty |
 | `AEGIS_LOG_LEVEL` | `info` | Log level |
-| `AEGIS_LOG_FULL_REQUEST_BODY` | `false` | At DEBUG level, print the full request body (includes function/tool output). Controlled environments only |
+| `AEGIS_LOG_FULL_REQUEST_BODY` | `false` | At DEBUG level, print a bounded, credential-redacted JSON request body; non-JSON bodies remain redacted |
 | `AEGIS_AUDIT_LOG_PATH` | `logs/audit.jsonl` | Audit log path; empty string disables the audit file |
+| `AEGIS_AUDIT_LOG_MAX_BYTES` | `50000000` | Rotate the active audit file before it exceeds this size |
+| `AEGIS_AUDIT_LOG_RETENTION_DAYS` | `14` | Retain rotated audit files for this many UTC days |
 | `AEGIS_ENABLE_DANGEROUS_RESPONSE_LOG` | `false` | Store response-side dangerous samples (date-split, files older than 10 days pruned) |
 | `AEGIS_DANGEROUS_RESPONSE_LOG_PATH` | `logs/dangerous_response_samples.jsonl` | Base path for the dangerous-response sample log |
 | `AEGIS_LOCAL_PORT_ROUTING_HOST` | `host.docker.internal` | Target host for numeric-token port routing. **Bare-metal deployments must set this to `127.0.0.1`** |
@@ -842,7 +843,7 @@ Keys that `docker-compose.yml` sets under `environment:` stay commented in [`con
 | `AEGIS_V2_ENABLE_RESPONSE_COMMAND_FILTER` | `true` | v2 response-side HTTP-attack filter |
 | `AEGIS_V2_RESPONSE_FILTER_OBVIOUS_ONLY` | `true` | v2 minimum-false-positive mode: only protocol-level signatures (request smuggling / response splitting) |
 | `AEGIS_V2_RESPONSE_FILTER_BYPASS_HOSTS` | _(empty)_ | Hosts that skip the v2 response filter. **Not** a target allowlist — that is `AEGIS_V2_TARGET_ALLOWLIST` |
-| `AEGIS_V2_RESPONSE_FILTER_MAX_CHARS` | `200000` | v2 response scan limit |
+| `AEGIS_V2_RESPONSE_FILTER_MAX_CHARS` | `200000` | v2 response command-filter scan limit; only the decoded prefix is scanned |
 | `AEGIS_V2_SSE_FILTER_PROBE_MAX_CHARS` | `4000` | v2 SSE streaming probe window |
 
 ### Security Levels (`AEGIS_SECURITY_LEVEL`)
@@ -909,6 +910,8 @@ The semantic service should return a JSON object:
 | [config/README.md](config/README.md) | ZH | Mounted config directory, hot-reload limits, `model_map.json`, `gw_tokens.json` |
 | [CHANGELOG.md](CHANGELOG.md) | ZH | Release history and breaking changes |
 | [ROADMAP.md](ROADMAP.md) | ZH | Architectural work not yet done, and known trade-offs |
+| [docs/deployment-capabilities.md](docs/deployment-capabilities.md) | EN | Deployment capability matrix, release traceability, and security configuration checklist |
+| [docs/release-checklist.md](docs/release-checklist.md) | EN | Tag, artifact, image, rollback, and release verification checklist |
 
 ## Agent Skill
 

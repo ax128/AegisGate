@@ -151,9 +151,9 @@ _IMMUTABLE_FIELDS: frozenset[str] = frozenset(
         "trusted_proxy_ips",
         "xff_strict_internal",
         "local_ui_allow_internal_network",
-        # These values affect route registration, background task lifecycle, or
-        # which files the watcher follows. Saving them to .env must not claim
-        # that the current process has adopted a different topology.
+        # These values affect route registration, background-task lifecycle,
+        # token/model bootstrap, or the files watched at process start. The UI
+        # must report restart-required instead of claiming an in-memory update.
         "enable_v2_proxy",
         "enable_relay_endpoint",
         "enable_mapping_prune_task",
@@ -164,6 +164,7 @@ _IMMUTABLE_FIELDS: frozenset[str] = frozenset(
         "gw_tokens_path",
         "gw_forwards_path",
         "security_rules_path",
+        "v2_pool_timeout_seconds",
         # Same category as security_level: it sets the streaming detection
         # cadence, and half the reason it became configurable is so an incident
         # review can say what it was — which an interval that can move from 4 to
@@ -460,6 +461,8 @@ def _clear_v2_lru_caches() -> None:
         "_v2_redaction_patterns",
         "_v2_relaxed_redaction_patterns",
         "_v2_dangerous_command_patterns",
+        "_v2_response_guard_rules",
+        "_v2_xss_high_confidence_patterns",
         "_pii_pattern_ids",
     ):
         getattr(v2_router, name).cache_clear()

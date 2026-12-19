@@ -12,6 +12,8 @@
 
 ### R1 — 拆分 `router.py`，统一流式状态机（XL）
 
+**状态（2026-12-19）**：PR-7 已完成第一步 spike。`stream_state_machine.py` 统一了有界扫描窗口、探测计数和 holdback 帧顺序，并接入 Chat 流式入口；Responses/Messages/Generic 仍保留旧入口，等待基线数据后再扩大范围。
+
 `aegisgate/adapters/openai_compat/router.py` 目前约 6.8k 行，含 9 个 `_execute_*` 入口：chat / responses / messages / generic 各自的流式与非流式，外加 multipart。同一段逻辑在四条协议路径上各有一份实现，历史上多数流式缺陷都出在「改了一处、漏了另外三处」。
 
 目标是把「上游事件流 → 中间事件模型 → 目标协议事件」抽成单一状态机，`_execute_*` 收敛为统一模板，差异只保留在 payload builder 与 renderer。
@@ -24,15 +26,17 @@
 
 ### R3 — 规则与正则的单一真源（L）
 
-同一套危险命令规则目前在三处各有定义：
+**状态（2026-12-19）**：PR-6 已移除 V2 路由内置危险命令表。运行时统一从 `security_rules.py` 的默认快照 / `security_filters.yaml` 的可编辑覆盖读取，XSS 高置信度与 obvious-only 策略也进入 `v2_response_guard` 配置；热重载会清理对应缓存。
 
-- `aegisgate/config/security_rules.py` 的代码默认；
-- `aegisgate/policies/rules/security_filters.yaml`（运行时的可编辑真源，Web 控制台改的就是它）；
-- `aegisgate/adapters/v2_proxy/router.py` 的内置表 —— 注意 `_compile_patterns()` 是**先无条件编译内置表、再追加 YAML 条目**，不是「YAML 缺失时才兜底」，因此同名规则会被编译两遍。
+同一套危险命令规则的运行时读取面现在只有共享规则加载器：
+
+- `aegisgate/config/security_rules.py` 提供缺失文件时的内置默认快照；
+- `aegisgate/policies/rules/security_filters.yaml` 是正常部署的可编辑真源，Web 控制台改的就是它；
+- `aegisgate/adapters/v2_proxy/router.py` 只编译加载器返回的 `sanitizer.command_patterns`，不再维护独立 fallback 表。
 
 三件事：
 
-1. 规则收敛到单一真源，另外两处退化为读取方，并补一条「副本数量/内容一致」的守护测试；
+1. ~~规则收敛到单一真源，另外两处退化为读取方，并补一条「副本数量/内容一致」的守护测试~~ **已完成**：见 PR-6 的 `test_rules_single_source.py`、ReDoS 守护和 V2 缓存热重载覆盖；
 2. 统一扫描窗口口径 —— v2 响应过滤的上限（`AEGIS_V2_RESPONSE_FILTER_MAX_CHARS`）与流式探测窗口目前是两套算法，需要收敛成一条，并把最终语义明确写进部署文档；
 3. 正则侧引入线性时间引擎（如 `google-re2`），或把 `aegisgate/tests/test_redos_guard.py` 的计时守护升级为静态 lint —— 计时守护能挡住已知形态，挡不住新写进来的回溯型正则。
    已用线性包装缓解；是否引入 re2 仍待决策。
@@ -44,7 +48,7 @@ stats、LRU 缓存、后台 worker、限流窗口全是**进程内单例**，只
 分两层做，顺序不能反：
 
 1. ~~**必做（S）**：启动时把 pid 与实例标识写进日志和 `/health`；能读到 `WEB_CONCURRENCY` 或 `--workers` 时打 ERROR 级告警；README 与部署文档写明「仅支持单进程」。~~
-   **已完成** —— 见 `aegisgate/core/process_identity.py`：启动日志与 `/health`、`/ready` 都带 `pid` 与 `instance`；
+   **已完成** —— 见 `aegisgate/core/process_identity.py`：启动日志与 `/health`、`/ready` 都带 `pid`、`instance` 和 `deployment_mode=single_process`；
    命中 `WEB_CONCURRENCY` / `UVICORN_WORKERS` / `GUNICORN_WORKERS` / `GUNICORN_CMD_ARGS` / `--workers N` 时打 ERROR 并在探针 body 里带 `multiprocess_warning`。
 2. **视需求（XL）**：确有水平扩展需求时，再把进程内单例改造为跨进程安全（Redis 后端天然可用）。
 
@@ -52,9 +56,12 @@ stats、LRU 缓存、后台 worker、限流窗口全是**进程内单例**，只
 
 ### R5 — 可部署性打磨（M）
 
-- `docker-compose.yml` 硬依赖两个 `external: true` 网络，环境里没有这两个网络时 `docker compose up` 直接失败 —— 基线 compose 应当能独立起来，外部网络接入下沉为可选覆盖文件。
-- compose 与 Dockerfile 都缺 `healthcheck` / `HEALTHCHECK`，容器挂死时编排层看不出来。
-- Dockerfile 先 `COPY` 源码、后 `pip install`，任何源码改动都会击穿依赖层缓存；镜像里还带着 `aegisgate/tests`。调整 COPY 顺序并排除测试即可，属纯收益改动。
+**状态（2026-12-19）**：阶段 0/1 的部署边界已在 PR-3 落地，PR-5/PR-8 补齐了锁文件、运行态 smoke 和单进程可见性。
+
+- ~~基线 Compose 硬依赖外部网络~~ **已完成**：默认 `docker-compose.yml` 使用内部网络且不注入上游；CLIProxyAPI / sub2api / AIClient-2-API 的外部联调分别位于 provider-specific `docker-compose.integrations.<provider>.yml` overlay。
+- ~~Compose / Docker 缺少健康检查~~ **已完成**：镜像与 Compose 都提供 `/health` / `/ready` 检查，CI 在 build 后启动容器验证两个端点。
+- ~~依赖层缓存与测试文件边界~~ **已完成**：Dockerfile 先复制 `pyproject.toml` + `uv.lock`、安装锁定依赖，再复制应用；`.dockerignore` 排除测试和构建产物。
+- **仍待办**：发布后兼容矩阵、外部上游联调的真实连通性 smoke 和依赖更新自动化需按发布节奏维护，不在默认 PR smoke 中启动外部服务。
 
 ### R6 — 风险阈值与 `block` 语义的一致性（M）
 

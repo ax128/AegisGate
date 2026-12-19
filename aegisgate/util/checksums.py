@@ -16,7 +16,6 @@ Separators are stripped before validation because the patterns match them:
 
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 
 from aegisgate.util.rule_regex import RulePattern

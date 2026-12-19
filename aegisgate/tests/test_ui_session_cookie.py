@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
@@ -260,11 +259,20 @@ async def test_v2_proxy_does_not_forward_console_session_cookie(
         async def aiter_bytes(self):
             yield self.content
 
+    class _StreamContext:
+        def __init__(self, headers: dict[str, str]) -> None:
+            captured["headers"] = dict(headers)
+
+        async def __aenter__(self) -> _Upstream:
+            return _Upstream()
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
     class _FakeClient:
-        @asynccontextmanager
-        async def stream(self, _method: str, _url: str, **kwargs: Any):
-            captured["headers"] = dict(kwargs.get("headers") or {})
-            yield _Upstream()
+        def stream(self, method: str, **kwargs: Any) -> _StreamContext:
+            del method
+            return _StreamContext(dict(kwargs.get("headers") or {}))
 
     async def fake_get_v2_async_client() -> _FakeClient:
         return _FakeClient()

@@ -6,8 +6,9 @@ import atexit
 import json
 import os
 import queue
+import re
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -21,28 +22,85 @@ _AUDIT_QUEUE: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=10000)
 _AUDIT_WORKER: threading.Thread | None = None
 _AUDIT_LOCK = threading.Lock()
 _AUDIT_ATEXIT_REGISTERED = False
-_AUDIT_SINK_LOCK = threading.RLock()
+_AUDIT_STATE_LOCK = threading.Lock()
+_AUDIT_FILE_LOCK = threading.Lock()
 _AUDIT_FAILURE_COUNT = 0
 _AUDIT_QUEUE_FULL_COUNT = 0
 _AUDIT_DROPPED_COUNT = 0
 _AUDIT_LAST_ERROR = ""
+_AUDIT_LAST_ERROR_AT = ""
 _AUDIT_LAST_SUCCESS_AT = ""
+_AUDIT_DATE_RE = re.compile(r"-(\d{4}-\d{2}-\d{2})(?:-\d+)?$")
+
+
+def _audit_base_path() -> Path | None:
+    path_str = (settings.audit_log_path or "").strip()
+    return Path(path_str) if path_str else None
 
 
 def _record_audit_failure(exc: BaseException) -> None:
-    global _AUDIT_FAILURE_COUNT, _AUDIT_LAST_ERROR
-    with _AUDIT_SINK_LOCK:
+    global _AUDIT_FAILURE_COUNT, _AUDIT_LAST_ERROR, _AUDIT_LAST_ERROR_AT
+    with _AUDIT_STATE_LOCK:
         _AUDIT_FAILURE_COUNT += 1
         _AUDIT_LAST_ERROR = type(exc).__name__
+        _AUDIT_LAST_ERROR_AT = datetime.now(tz=timezone.utc).isoformat()
 
 
-def _rotate_if_needed(path: Path, incoming_bytes: int) -> None:
-    max_bytes = int(settings.audit_max_bytes)
-    backup_count = int(settings.audit_backup_count)
+def _record_audit_success() -> None:
+    global _AUDIT_LAST_SUCCESS_AT
+    with _AUDIT_STATE_LOCK:
+        _AUDIT_LAST_SUCCESS_AT = datetime.now(tz=timezone.utc).isoformat()
+
+
+def _rotated_audit_path(base: Path, day: str) -> Path:
+    stem = base.name[: -len(base.suffix)] if base.suffix else base.name
+    suffix = base.suffix
+    for index in range(1, 10000):
+        candidate = base.with_name(f"{stem}-{day}-{index}{suffix}")
+        if not candidate.exists():
+            return candidate
+    return base.with_name(f"{stem}-{day}-{datetime.now(tz=timezone.utc).timestamp()}{suffix}")
+
+
+def _prune_rotated_audit_files(base: Path) -> None:
+    retention_days = max(1, int(settings.audit_log_retention_days))
+    cutoff = datetime.now(tz=timezone.utc).date() - timedelta(days=retention_days - 1)
+    stem = base.name[: -len(base.suffix)] if base.suffix else base.name
+    try:
+        entries = list(base.parent.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if not entry.is_file() or not entry.name.startswith(f"{stem}-"):
+            continue
+        match = _AUDIT_DATE_RE.search(entry.stem)
+        if not match:
+            continue
+        try:
+            entry_date = datetime.strptime(match.group(1), "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        if entry_date >= cutoff:
+            continue
+        try:
+            entry.unlink()
+        except OSError as exc:
+            logger.warning("audit log prune failed path=%s error_type=%s", entry, type(exc).__name__)
+
+
+def _effective_audit_max_bytes() -> int:
+    configured = [int(settings.audit_log_max_bytes), int(settings.audit_max_bytes)]
+    positive = [value for value in configured if value > 0]
+    return min(positive) if positive else 0
+
+
+def _rotate_audit_file_by_size(path: Path, incoming_bytes: int) -> None:
+    max_bytes = _effective_audit_max_bytes()
+    backup_count = max(0, int(settings.audit_backup_count))
     if max_bytes <= 0 or backup_count <= 0 or not path.exists():
         return
     try:
-        if path.stat().st_size + incoming_bytes <= max_bytes:
+        if path.stat().st_size + max(0, incoming_bytes) <= max_bytes:
             return
     except OSError:
         return
@@ -59,11 +117,11 @@ def _rotate_if_needed(path: Path, incoming_bytes: int) -> None:
                 logger.warning("audit rotation could not remove backup=%s", source)
                 continue
         elif source.exists():
-            os.replace(source, target)
             try:
+                os.replace(source, target)
                 os.chmod(target, 0o600)
             except OSError:
-                pass
+                logger.warning("audit rotation could not move backup=%s", source)
     rotated = path.with_name(f"{path.name}.1")
     os.replace(path, rotated)
     try:
@@ -72,47 +130,89 @@ def _rotate_if_needed(path: Path, incoming_bytes: int) -> None:
         pass
 
 
-def _append_payload(payload: dict[str, Any]) -> None:
-    global _AUDIT_FAILURE_COUNT, _AUDIT_LAST_ERROR, _AUDIT_LAST_SUCCESS_AT
-    path_str = (settings.audit_log_path or "").strip()
-    if not path_str:
-        return
-    path = Path(path_str)
-    line = json.dumps(payload, ensure_ascii=False) + "\n"
+def _rotate_audit_file_if_needed(path: Path, *, incoming_bytes: int = 0) -> None:
     try:
-        with _AUDIT_SINK_LOCK:
-            _rotate_if_needed(path, len(line.encode("utf-8")))
+        stat = path.stat()
+    except FileNotFoundError:
+        return
+    current_day = datetime.now(tz=timezone.utc).strftime("%Y-%m-%d")
+    file_day = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).strftime("%Y-%m-%d")
+    max_bytes = _effective_audit_max_bytes()
+    would_exceed = max_bytes > 0 and stat.st_size + max(0, incoming_bytes) > max_bytes
+    if not would_exceed and file_day == current_day:
+        return
+    path.replace(_rotated_audit_path(path, file_day))
+
+
+def _append_payload(payload: dict[str, Any]) -> None:
+    path = _audit_base_path()
+    if path is None:
+        return
+    serialized = json.dumps(payload, ensure_ascii=False) + "\n"
+    incoming_bytes = len(serialized.encode("utf-8"))
+    try:
+        with _AUDIT_FILE_LOCK:
+            _rotate_audit_file_by_size(path, incoming_bytes)
+            _rotate_audit_file_if_needed(path, incoming_bytes=incoming_bytes)
             with open_append_0600(path) as handle:
-                handle.write(line)
-            _AUDIT_FAILURE_COUNT = 0
-            _AUDIT_LAST_ERROR = ""
-            _AUDIT_LAST_SUCCESS_AT = datetime.now(tz=timezone.utc).isoformat()
-    except OSError as exc:
+                handle.write(serialized)
+            _prune_rotated_audit_files(path)
+        _record_audit_success()
+    except Exception as exc:
         _record_audit_failure(exc)
-        logger.warning("audit worker write failed: %s", type(exc).__name__)
+        logger.warning("audit worker write failed error_type=%s", type(exc).__name__)
+
+
+def audit_sink_health() -> dict[str, object]:
+    """Return observable audit sink state without making readiness fail closed."""
+    path = _audit_base_path()
+    with _AUDIT_STATE_LOCK:
+        failures = _AUDIT_FAILURE_COUNT
+        queue_full = _AUDIT_QUEUE_FULL_COUNT
+        last_error = _AUDIT_LAST_ERROR
+        last_error_at = _AUDIT_LAST_ERROR_AT
+        last_success_at = _AUDIT_LAST_SUCCESS_AT
+    if path is None:
+        status = "disabled"
+    elif failures and (not last_success_at or last_error_at > last_success_at):
+        status = "degraded"
+    else:
+        status = "ok"
+    return {
+        "status": status,
+        "path_configured": path is not None,
+        "failure_count": failures,
+        "queue_full_count": queue_full,
+        "last_error": last_error,
+        "last_error_at": last_error_at,
+        "last_success_at": last_success_at,
+        "dropped_count": _AUDIT_DROPPED_COUNT,
+    }
 
 
 def audit_sink_status() -> dict[str, object]:
-    path_str = (settings.audit_log_path or "").strip()
-    if not path_str:
-        return {"status": "disabled", "failures": 0, "queue_full": 0, "dropped": 0}
-    with _AUDIT_SINK_LOCK:
-        status = "degraded" if _AUDIT_FAILURE_COUNT else "ok"
-        return {
-            "status": status,
-            "failures": _AUDIT_FAILURE_COUNT,
-            "queue_full": _AUDIT_QUEUE_FULL_COUNT,
-            "dropped": _AUDIT_DROPPED_COUNT,
-            "last_error": _AUDIT_LAST_ERROR or None,
-            "last_success_at": _AUDIT_LAST_SUCCESS_AT or None,
-        }
+    """Return the compact audit status contract used by readiness and metrics."""
+    health = audit_sink_health()
+    return {
+        "status": health["status"],
+        "failures": health["failure_count"],
+        "queue_full": health["queue_full_count"],
+        "dropped": health.get("dropped_count", 0),
+        "last_error": health["last_error"] or None,
+        "last_success_at": health["last_success_at"] or None,
+    }
+
+
+def _on_worker_error(exc: Exception) -> None:
+    _record_audit_failure(exc)
+    logger.warning("audit worker write failed error_type=%s", type(exc).__name__)
 
 
 def _worker_loop() -> None:
     run_queue_worker(
         _AUDIT_QUEUE,
         _append_payload,
-        on_error=lambda exc: logger.warning("audit worker write failed: %s", exc),
+        on_error=_on_worker_error,
     )
 
 
@@ -157,13 +257,13 @@ def write_audit(event: dict[str, Any]) -> None:
         _AUDIT_QUEUE.put_nowait(payload)
     except queue.Full:  # pragma: no cover - overload safeguard
         global _AUDIT_QUEUE_FULL_COUNT, _AUDIT_DROPPED_COUNT
-        with _AUDIT_SINK_LOCK:
+        with _AUDIT_STATE_LOCK:
             _AUDIT_QUEUE_FULL_COUNT += 1
-        before = audit_sink_status()["failures"]
+        before = audit_sink_health()["failure_count"]
         _append_payload(payload)
-        after = audit_sink_status()["failures"]
+        after = audit_sink_health()["failure_count"]
         if after != before:
-            with _AUDIT_SINK_LOCK:
+            with _AUDIT_STATE_LOCK:
                 _AUDIT_DROPPED_COUNT += 1
         logger.warning("audit queue full, fallback to sync write request_id=%s", event.get("request_id", "unknown"))
     logger.info("audit event queued: request_id=%s", event.get("request_id", "unknown"))

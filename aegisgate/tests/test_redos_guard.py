@@ -13,7 +13,6 @@ from pathlib import Path
 import pytest
 import yaml
 
-from aegisgate.adapters.v2_proxy.router import _DEFAULT_DANGEROUS_COMMAND_PATTERNS
 from aegisgate.config.field_patterns import FIELD_FALLBACK_TEMPLATES
 from aegisgate.config.security_rules import _DEFAULT_RULES
 from aegisgate.init_config import migrate_http_smuggling_regex
@@ -99,7 +98,12 @@ def _all_named_regexes() -> list[tuple[str, str]]:
         (f"code_default:{ident}", regex) for ident, regex in _walk_regexes(_DEFAULT_RULES)
     )
     collected.extend(
-        (f"v2_proxy:{ident}", regex) for ident, regex in _DEFAULT_DANGEROUS_COMMAND_PATTERNS
+        (
+            f"v2_proxy:{item['id']}",
+            str(item["regex"]),
+        )
+        for item in _DEFAULT_RULES["sanitizer"]["command_patterns"]
+        if isinstance(item, dict) and item.get("id") and item.get("regex")
     )
     collected.extend(
         (f"field_fallback:{ident}", regex.format(min_len=12))
@@ -153,9 +157,7 @@ def _smuggling_regexes() -> list[tuple[str, str]]:
         for pattern_id in ids:
             assert pattern_id in by_id, f"{label} missing {pattern_id}"
             found.append((f"{label}:{pattern_id}", by_id[pattern_id]))
-    for pattern_id, regex in _DEFAULT_DANGEROUS_COMMAND_PATTERNS[:3]:
-        found.append((f"v2_proxy:{pattern_id}", regex))
-    assert len(found) == 21, found  # 6 YAML/code sections * 3 + 3 v2_proxy
+    assert len(found) == 18, found  # 6 YAML/code sections * 3
     return found
 
 

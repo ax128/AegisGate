@@ -138,7 +138,11 @@ def test_ready_returns_503_when_app_not_ready(monkeypatch: pytest.MonkeyPatch) -
     response = gateway.ready()
 
     assert response.status_code == 503
-    assert json.loads(bytes(response.body).decode("utf-8")) == {"status": "starting"}
+    body = json.loads(bytes(response.body).decode("utf-8"))
+    assert body["status"] == "starting"
+    assert body["deployment_mode"] == "single_process"
+    assert body["version"]
+    assert body["commit"]
 
 
 @pytest.mark.asyncio

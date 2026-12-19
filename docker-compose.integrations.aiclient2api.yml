@@ -1,0 +1,14 @@
+# External AIClient-2-API integration. Create the network before starting:
+# docker network create aiclient2api_default
+services:
+  aegisgate:
+    environment:
+      AEGIS_DOCKER_UPSTREAMS: "${AEGIS_DOCKER_UPSTREAMS:-3000:aiclient2api}"
+    networks:
+      - default
+      - aiclient2api_net
+
+networks:
+  aiclient2api_net:
+    external: true
+    name: ${AICLIENT2API_NETWORK:-aiclient2api_default}

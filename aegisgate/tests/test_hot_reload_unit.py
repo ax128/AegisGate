@@ -6,7 +6,6 @@ import asyncio
 import inspect
 import logging
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -29,7 +28,7 @@ class TestWatchedFile:
         assert wf.changed() is False
 
     def test_detects_change(self, tmp_path: Path) -> None:
-        import os, time
+        import os
 
         f = tmp_path / "test.txt"
         f.write_text("original")
@@ -117,11 +116,10 @@ class TestReloadSettings:
         config_dir.mkdir()
         (config_dir / ".env").write_text("AEGIS_LOG_LEVEL=debug\n", encoding="utf-8")
 
-        import aegisgate.config.feature_flags as feature_flags
         import aegisgate.adapters.openai_compat.pipeline_runtime as pipeline_runtime
         import aegisgate.adapters.openai_compat.router as router
+        import aegisgate.config.feature_flags as feature_flags
         import aegisgate.init_config as init_config
-        from aegisgate.config.settings import settings as runtime_settings
 
         monkeypatch.setattr(feature_flags, "refresh_feature_flags", lambda: None)
         monkeypatch.setattr(init_config, "ensure_runtime_storage_paths", lambda: None)

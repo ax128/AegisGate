@@ -1457,7 +1457,7 @@ async def test_chat_stream_upstream_auth_error_before_first_frame_uses_real_stat
     assert status == status_code and attempts == 1, (
         f"status={status} attempts={attempts} body={body[:240]!r}"
     )
-    assert b"denied" in body
+    assert b'"code":"upstream_http_error"' in body
 
 
 @pytest.mark.asyncio
@@ -1502,7 +1502,7 @@ async def test_chat_stream_upstream_500_before_first_frame_uses_real_status(
     assert status == 500 and attempts == 3, (
         f"status={status} attempts={attempts} body={body[:240]!r}"
     )
-    assert b"later" in body
+    assert b'"code":"upstream_http_error"' in body
 
 
 @pytest.mark.asyncio
@@ -1549,7 +1549,7 @@ async def test_chat_stream_passthrough_upstream_401_before_first_frame_uses_real
     assert status == 401 and attempts == 1, (
         f"status={status} attempts={attempts} body={body[:240]!r}"
     )
-    assert b"denied" in body
+    assert b'"code":"upstream_http_error"' in body
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,14 @@
+# External CLIProxyAPI integration. Create the network before starting:
+# docker network create cliproxyapi_default
+services:
+  aegisgate:
+    environment:
+      AEGIS_DOCKER_UPSTREAMS: "${AEGIS_DOCKER_UPSTREAMS:-8317:cli-proxy-api}"
+    networks:
+      - default
+      - cliproxy_net
+
+networks:
+  cliproxy_net:
+    external: true
+    name: ${CLIPROXY_NETWORK:-cliproxyapi_default}

@@ -11,32 +11,23 @@ WORKDIR /app
 # installs SQLite + semantic dependencies only; pass a comma-separated list such
 # as `redis` or `postgres` at build time for those backends.
 ARG AEGIS_STORAGE_EXTRAS=""
+ARG AEGIS_BUILD_COMMIT="unknown"
+ARG UV_VERSION="0.12.18"
 
 # Dependency layer. Copy only project metadata so a source edit does not
-# rebuild wheels. There is no lockfile: base dependencies and the semantic
-# extra are read from pyproject.toml. The project itself is installed after
-# the source copy below, without reinstalling those dependencies, so the
-# process still imports the installed package the way it does today.
-COPY pyproject.toml /app/pyproject.toml
+# rebuild wheels. uv.lock is the dependency source of truth for CI and images;
+# the project itself is installed after the source copy below.
+COPY pyproject.toml uv.lock /app/
 RUN python -m pip install --no-cache-dir --upgrade pip \
-    && printf '%s\n' \
-        'import os' \
-        'import subprocess' \
-        'import sys' \
-        'import tomllib' \
-        'from pathlib import Path' \
-        'project = tomllib.loads(Path("/app/pyproject.toml").read_text(encoding="utf-8"))["project"]' \
-        'deps = list(project["dependencies"])' \
-        'deps.extend(project["optional-dependencies"]["semantic"])' \
-        'extras = [item.strip() for item in os.environ.get("AEGIS_STORAGE_EXTRAS", "").split(",") if item.strip()]' \
-        'for extra in extras:' \
-        '    if extra not in project["optional-dependencies"]:' \
-        '        raise SystemExit(f"unknown AEGIS_STORAGE_EXTRAS value: {extra}")' \
-        '    deps.extend(project["optional-dependencies"][extra])' \
-        'subprocess.check_call([sys.executable, "-m", "pip", "install", "--no-cache-dir", *deps])' \
-        > /tmp/install-aegisgate-deps.py \
-    && python /tmp/install-aegisgate-deps.py \
-    && rm -f /tmp/install-aegisgate-deps.py
+    && python -m pip install --no-cache-dir "uv==${UV_VERSION}" \
+    && set -- --extra semantic \
+    && for extra in $(printf '%s' "${AEGIS_STORAGE_EXTRAS}" | tr ',' ' '); do \
+         [ -z "${extra}" ] || set -- "$@" --extra "${extra}"; \
+       done \
+    && uv export --locked --no-dev --no-emit-project "$@" \
+         --format requirements.txt --output-file /tmp/aegisgate-requirements.txt \
+    && python -m pip install --no-cache-dir -r /tmp/aegisgate-requirements.txt \
+    && rm -f /tmp/aegisgate-requirements.txt
 
 # Operator guides the console may serve. Allow-list: _UI_DOCS in
 # aegisgate/core/gateway_ui_config.py. Root markdown that is not on that
@@ -56,6 +47,8 @@ COPY aegisgate/policies/rules /app/bootstrap/rules
 
 COPY aegisgate/models /app/aegisgate/models
 COPY www /app/www
+
+ENV AEGIS_BUILD_COMMIT=${AEGIS_BUILD_COMMIT}
 
 RUN python -m pip install --no-cache-dir --no-deps ".[semantic]" \
     && rm -rf /app/build /app/*.egg-info \

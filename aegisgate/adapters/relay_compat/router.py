@@ -75,10 +75,13 @@ async def relay_generate(payload: dict, request: Request):
         return JSONResponse(status_code=401, content={"error": "gateway_auth_failed"})
     try:
         await _resolve_upstream_base(headers)
-    except ValueError as exc:
+    except ValueError:
         return JSONResponse(
             status_code=400,
-            content={"error": "invalid_upstream_base", "detail": str(exc)},
+            content={
+                "error": "invalid_upstream_base",
+                "detail": "upstream base is invalid",
+            },
         )
 
     mapped_payload = _relay_to_chat_payload(payload)

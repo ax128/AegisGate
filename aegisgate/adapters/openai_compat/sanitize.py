@@ -28,7 +28,11 @@ from aegisgate.config.security_rules import (
 from aegisgate.util.checksums import enforced_validator_rejects, pattern_keeps_a_match
 from aegisgate.util.rule_regex import RulePattern
 from aegisgate.util.base64_detect import looks_like_base64_blob
-from aegisgate.util.masking import NORMALIZED_MATCH_MASK, mask_for_log
+from aegisgate.util.masking import (
+    NORMALIZED_MATCH_MASK,
+    mask_for_log,
+    redact_payload_for_log,
+)
 from aegisgate.util.redaction_whitelist import (
     normalize_whitelist_keys,
     protected_spans_for_text,
@@ -225,7 +229,7 @@ def _apply_exact_values(
 
 
 def _sanitize_payload_for_log(value: Any) -> Any:
-    """Remove verbose fields (for example tool schema parameters) from request debug logs."""
+    """Redact credentials and remove verbose schema fields from debug logs."""
     if isinstance(value, dict):
         sanitized: dict[str, Any] = {}
         for key, item in value.items():
@@ -235,7 +239,9 @@ def _sanitize_payload_for_log(value: Any) -> Any:
                 sanitized[key] = []
                 continue
             sanitized[key] = _sanitize_payload_for_log(item)
-        return sanitized
+        # Apply the shared key policy after preserving the historical tool/schema
+        # suppression above.
+        return redact_payload_for_log(sanitized)
     if isinstance(value, list):
         return [_sanitize_payload_for_log(item) for item in value]
     return value

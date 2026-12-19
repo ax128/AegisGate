@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable, cast
 
 from aegisgate.storage._helpers import MIN_MAPPING_TTL_SECONDS
 from aegisgate.storage.crypto import (
@@ -12,7 +12,7 @@ from aegisgate.storage.crypto import (
 from aegisgate.storage.kv import KVStore
 
 try:
-    import redis as redis_module
+    import redis as redis_module  # type: ignore[import-not-found, reportMissingImports]
 except ImportError:  # pragma: no cover - optional dependency
     redis_module = None
 
@@ -21,6 +21,13 @@ def _to_str(value: Any) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
     return str(value)
+
+
+def _is_getdel_unsupported(exc: BaseException) -> bool:
+    message = str(exc).lower()
+    if "unknown command" in message or "wrong number of arguments" in message:
+        return True
+    return False
 
 
 class RedisKVStore(KVStore):
@@ -76,30 +83,45 @@ class RedisKVStore(KVStore):
         key = self._mapping_key(session_id, request_id)
         getdel = getattr(self.client, "getdel", None)
         if callable(getdel):
-            payload = getdel(key)
+            try:
+                payload = getdel(key)
+            except Exception as exc:
+                # redis-py exposes getdel even when the server is older than
+                # Redis 6.2. Only that capability error may fall back; network,
+                # auth and data errors must remain visible to the caller.
+                if not _is_getdel_unsupported(exc):
+                    raise
+                payload = self._consume_with_lua_or_watch(key)
         else:
-            register_script = getattr(self.client, "register_script", None)
-            if callable(register_script):
-                script = register_script(
-                    "local value = redis.call('GET', KEYS[1]); "
-                    "if value then redis.call('DEL', KEYS[1]); end; "
-                    "return value"
-                )
-                payload = script(keys=[key])
-            else:
-                pipe = self.client.pipeline()
-                try:
-                    pipe.watch(key)
-                    payload = pipe.get(key)
-                    pipe.multi()
-                    pipe.delete(key)
-                    pipe.execute()
-                except redis_module.WatchError as exc:
-                    raise RuntimeError(
-                        "atomic Redis mapping consume failed after WATCH conflict"
-                    ) from exc
-                finally:
-                    pipe.reset()
+            payload = self._consume_with_lua_or_watch(key)
         if not payload:
             return {}
         return decrypt_mapping(_to_str(payload))
+
+    def _consume_with_lua_or_watch(self, key: str) -> Any:
+        register_script = getattr(self.client, "register_script", None)
+        if callable(register_script):
+            script = register_script(
+                "local value = redis.call('GET', KEYS[1]); "
+                "if value then redis.call('DEL', KEYS[1]); end; "
+                "return value"
+            )
+            return cast(Callable[..., Any], script)(keys=[key])
+
+        pipe = self.client.pipeline()
+        try:
+            pipe.watch(key)
+            payload = pipe.get(key)
+            pipe.multi()
+            pipe.delete(key)
+            pipe.execute()
+            return payload
+        except Exception as exc:
+            watch_error = getattr(redis_module, "WatchError", None)
+            if watch_error is not None and isinstance(exc, watch_error):
+                raise RuntimeError(
+                    "atomic Redis mapping consume failed after WATCH conflict"
+                ) from exc
+            raise
+        finally:
+            pipe.reset()
