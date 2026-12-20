@@ -2311,7 +2311,10 @@ def register_ui_routes(app: FastAPI) -> None:
             return _audit_unavailable()
         rid = request_id.strip()[:128]
         result = await asyncio.to_thread(
-            query_log, path, AuditFilter(request_id=rid), limit=100
+            query_log,
+            path,
+            AuditFilter(request_id=rid, match_control_request_id=True),
+            limit=100,
         )
         items = []
         for item in result.items:

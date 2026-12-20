@@ -16,7 +16,7 @@ from aegisgate.core import gateway_ui_routes
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     audit_path = tmp_path / "audit.jsonl"
     rows = [
-        {"ts": "2026-08-01T00:00:00+00:00", "request_id": "req-1", "event": "ui.config.update", "route": "/__ui__/api/config"},
+        {"ts": "2026-08-01T00:00:00+00:00", "control_request_id": "ui-ctrl-1", "event": "ui.config.update", "route": "/__ui__/api/config"},
         {"ts": "2026-08-01T00:01:00+00:00", "request_id": "req-2", "event": "request", "route": "/v1/chat/completions"},
         {"ts": "2026-08-01T00:02:00+00:00", "request_id": "req-1", "event": "response", "route": "/v1/chat/completions"},
     ]
@@ -45,8 +45,10 @@ def test_facets_and_timeline_are_bounded(client: TestClient) -> None:
     timeline = client.get("/__ui__/api/audit/timeline/req-1")
     assert timeline.status_code == 200
     kinds = {item["kind"] for item in timeline.json()["items"]}
-    assert "control" in kinds
     assert "business" in kinds
+    control = client.get("/__ui__/api/audit/timeline/ui-ctrl-1")
+    assert control.status_code == 200
+    assert {item["kind"] for item in control.json()["items"]} == {"control"}
 
 
 def test_frontend_exposes_event_and_request_id_filters() -> None:
