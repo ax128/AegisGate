@@ -1154,7 +1154,7 @@ async function loadConfigHistory() {
           `<div class="config-history-item">` +
           `<strong>${escapeHtml(item.ts || "")}</strong> · ${escapeHtml(item.status || "")}` +
           ` · ${escapeHtml(fields)}` +
-          ` <button type="button" class="btn-sm-ghost" data-rollback-version="${escapeHtml(item.version || "")}">回滚到此次变更前</button>` +
+          ` <button type="button" class="btn-sm-ghost" data-rollback-version="${escapeHtml(item.version || "")}" data-rollback-fields="${escapeHtml(fields)}">回滚到此次变更前</button>` +
           `</div>`
         );
       })
@@ -1168,10 +1168,11 @@ document.addEventListener("click", async (event) => {
   const button = event.target.closest("[data-rollback-version]");
   if (!button) return;
   const version = button.dataset.rollbackVersion;
+  const fields = button.dataset.rollbackFields || "无字段摘要";
   const ok = await AegisUI.confirm({
     title: "确认回滚配置",
-    message: "将恢复该次变更前的配置文件，并重新执行来源冲突和启动项校验。",
-    detail: `版本 ${version}`,
+    message: "将恢复该次变更前的配置文件，并重新执行来源冲突和启动项校验。敏感值不会回显。",
+    detail: `版本 ${version}；变更字段：${fields}`,
     confirmLabel: "回滚",
     danger: true,
   });
@@ -3269,6 +3270,7 @@ function bindKeysUI() {
 // ─── Stats Dashboard ─────────────────────
 
 var currentStatsView = "hourly";
+var currentStatsWindow = "24h";
 
 async function loadStats() {
   var tbody = document.getElementById("stats-tbody");
@@ -3277,13 +3279,20 @@ async function loadStats() {
   showSkeleton(tbody, 6);
   try {
     var data = await fetchJson("/__ui__/api/stats");
-    var summary = await fetchJson("/__ui__/api/observability/summary?window=24h");
+    var summary = await fetchJson("/__ui__/api/observability/summary?window=" + encodeURIComponent(currentStatsWindow));
+    var series = await fetchJson("/__ui__/api/observability/timeseries?window=" + encodeURIComponent(currentStatsWindow) + "&bucket=1h");
+    var facets = await fetchJson("/__ui__/api/observability/facets?window=" + encodeURIComponent(currentStatsWindow));
     var windowNote = document.getElementById("stats-window-note");
     if (windowNote) {
       windowNote.hidden = false;
+      var dispositions = facets.disposition || {};
+      var dispositionText = Object.keys(dispositions).map(function(key) {
+        return key + " " + dispositions[key];
+      }).join(" · ") || "无";
       windowNote.textContent =
-        `近 24 小时 closed 请求 ${summary.requests || 0} · P95 ${summary.p95_latency_bucket_ms || "—"} ms` +
-        `（${summary.p95_note || "bucket estimate"}） · 完整性 ${summary.completeness || "window"}`;
+        `近 ${currentStatsWindow} closed 请求 ${summary.requests || 0} · P95 ${summary.p95_latency_bucket_ms || "—"} ms` +
+        `（${summary.p95_note || "bucket estimate"}） · 完整性 ${summary.completeness || "window"}` +
+        ` · disposition ${dispositionText} · 时序点 ${Array.isArray(series.items) ? series.items.length : 0}`;
     }
     var t = data.totals || {};
     document.getElementById("stats-total-requests").textContent = (t.requests || 0).toLocaleString();
@@ -3322,6 +3331,18 @@ async function loadStats() {
 }
 
 function bindStatsUI() {
+  document.querySelectorAll("[data-stats-window]").forEach(function(tab) {
+    tab.addEventListener("click", function() {
+      document.querySelectorAll("[data-stats-window]").forEach(function(t) {
+        t.classList.remove("active");
+        t.setAttribute("aria-selected", "false");
+      });
+      tab.setAttribute("aria-selected", "true");
+      tab.classList.add("active");
+      currentStatsWindow = tab.dataset.statsWindow || "24h";
+      loadStats();
+    });
+  });
   document.querySelectorAll("[data-stats-view]").forEach(function(tab) {
     tab.addEventListener("click", function() {
       document.querySelectorAll("[data-stats-view]").forEach(function(t) {

@@ -52,6 +52,9 @@ config/stats.json
 config/ui_config_history.jsonl
 config/ui_config_snapshots/
 config/.ui_keys/
+ui_config_history.jsonl
+ui_config_snapshots/
+.ui_keys/
 *.key
 
 # Local config secrets

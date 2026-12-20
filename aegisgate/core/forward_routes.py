@@ -473,6 +473,15 @@ def _audit_passthrough(request: Request, rule: Any, path: str, status_code: int)
             "forward passthrough audit write failed error_type=%s",
             type(exc).__name__,
         )
+    from aegisgate.core.stats import remember_closed_disposition_value
+
+    mode = str(getattr(rule, "filters_mode", "") or "")
+    if status_code >= 400:
+        remember_closed_disposition_value("block")
+    elif mode == "passthrough":
+        remember_closed_disposition_value("pass")
+    else:
+        remember_closed_disposition_value("allow")
 
 
 def audit_boundary_rejection(request: Request, status_code: int) -> None:
