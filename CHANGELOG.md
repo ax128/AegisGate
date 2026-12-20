@@ -9,6 +9,11 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 
 ## [Unreleased]
 
+### Added（审计工作台）
+
+- 审计列表和导出支持精确 `request_id` 与事件前缀筛选；新增 facets 与 request timeline，并在工作台展示。timeline 同时匹配业务 `request_id` 与控制面 `control_request_id`。
+- 筛选状态写入 URL 时不包含全文关键词等敏感值，刷新后可还原。危险样本支持 cursor 与 `request_id` 关联，原文查看和导出需要确认。时间输入按 UTC 提交。继续加载样本时保留已确认内容和分页按钮状态。
+
 ### Added（配置历史与安全回滚）
 
 - 配置历史只保存字段名、类型、来源、状态和随机版本号；回滚快照加密保存，密钥放在配置卷的 `.ui_keys/`，不与历史/审计文件同目录。

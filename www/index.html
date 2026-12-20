@@ -342,10 +342,22 @@
                 <span>安全标签</span>
                 <input type="text" id="audit-tag" placeholder="injection">
               </label>
+              <label class="audit-filter">
+                <span>事件前缀</span>
+                <input type="text" id="audit-event" placeholder="ui.config.">
+              </label>
+              <label class="audit-filter">
+                <span>request_id</span>
+                <input type="text" id="audit-request-id" placeholder="精确匹配">
+              </label>
               <label class="audit-filter audit-filter-wide">
                 <span>全文关键词</span>
                 <input type="search" id="audit-q" placeholder="在原始记录中搜索…">
               </label>
+              <p class="audit-dim">时间按 UTC 解释，输入框中的时间也按 UTC 提交。快捷范围：
+                <button type="button" class="btn-sm-ghost" data-audit-range="1h">1 小时</button>
+                <button type="button" class="btn-sm-ghost" data-audit-range="24h">24 小时</button>
+              </p>
             </div>
 
             <div class="audit-toolbar">
@@ -356,6 +368,8 @@
               <button id="audit-export-jsonl" class="btn-sm-ghost" type="button">导出 JSONL</button>
               <button id="audit-export-csv" class="btn-sm-ghost" type="button">导出 CSV</button>
             </div>
+            <p id="audit-facets" class="audit-dim">尚未加载 facets。</p>
+            <div id="audit-timeline" class="audit-dim">填写 request_id 后可查看 timeline。</div>
 
             <div class="token-table-wrap">
               <table class="token-table" id="audit-table">

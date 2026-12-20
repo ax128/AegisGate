@@ -2143,7 +2143,8 @@ def register_ui_routes(app: FastAPI) -> None:
             disposition=params.get("disposition", "").strip(),
             min_risk=min_risk,
             tag=params.get("tag", "").strip(),
-            event=params.get("event", "").strip(),
+            event=params.get("event", "").strip()[:64],
+            request_id=params.get("request_id", "").strip()[:128],
             text=params.get("q", "").strip(),
         )
 
@@ -2283,7 +2284,73 @@ def register_ui_routes(app: FastAPI) -> None:
                 "Content-Disposition": f'attachment; filename="{filename}"',
                 "X-Aegis-Export-Rows": str(len(result.items)),
                 "X-Aegis-Export-Truncated": "1" if result.next_cursor is not None else "0",
+                "X-Aegis-Export-Filters": "applied",
             },
+        )
+
+    @app.get("/__ui__/api/audit/facets")
+    async def local_ui_audit_facets(request: Request) -> JSONResponse:
+        from aegisgate.core.audit_query import query_log, resolve_audit_path
+
+        path = resolve_audit_path()
+        if path is None:
+            return _audit_unavailable()
+        criteria = _audit_filter_from_query(request)
+        result = await asyncio.to_thread(query_log, path, criteria, limit=200)
+        events: dict[str, int] = {}
+        dispositions: dict[str, int] = {}
+        for item in result.items:
+            event = str(item.get("event") or "unknown")[:64]
+            events[event] = events.get(event, 0) + 1
+            disposition = str(
+                item.get("request_disposition") or item.get("response_disposition") or "unknown"
+            )[:32]
+            dispositions[disposition] = dispositions.get(disposition, 0) + 1
+        def _top(bucket: dict[str, int]) -> list[dict[str, object]]:
+            ranked = sorted(bucket.items(), key=lambda pair: pair[1], reverse=True)[:20]
+            return [{"key": key, "count": count} for key, count in ranked]
+        return JSONResponse(
+            content={
+                "events": _top(events),
+                "dispositions": _top(dispositions),
+                "truncated": result.next_cursor is not None,
+                "timezone": "UTC",
+            }
+        )
+
+    @app.get("/__ui__/api/audit/timeline/{request_id}")
+    async def local_ui_audit_timeline(request_id: str) -> JSONResponse:
+        from aegisgate.core.audit_query import AuditFilter, query_log, resolve_audit_path
+
+        path = resolve_audit_path()
+        if path is None:
+            return _audit_unavailable()
+        rid = request_id.strip()[:128]
+        result = await asyncio.to_thread(
+            query_log,
+            path,
+            AuditFilter(request_id=rid, match_control_request_id=True),
+            limit=100,
+        )
+        items = []
+        for item in result.items:
+            event = str(item.get("event") or "")
+            items.append(
+                {
+                    "ts": item.get("ts"),
+                    "event": event,
+                    "kind": "control" if event.startswith("ui.") or event.startswith("ui_") else "business",
+                    "route": item.get("route"),
+                    "disposition": item.get("request_disposition") or item.get("response_disposition"),
+                }
+            )
+        return JSONResponse(
+            content={
+                "request_id": rid,
+                "items": items,
+                "next_cursor": result.next_cursor,
+                "budget_exhausted": result.budget_exhausted,
+            }
         )
 
     # ------------------------------------------------------------------

@@ -19,6 +19,8 @@
     disposition: "audit-disposition",
     min_risk: "audit-min-risk",
     tag: "audit-tag",
+    event: "audit-event",
+    request_id: "audit-request-id",
     q: "audit-q",
   };
 
@@ -28,11 +30,40 @@
       const node = document.getElementById(id);
       const value = node ? String(node.value || "").trim() : "";
       if (!value) return;
-      // datetime-local yields "2026-08-19T10:00" with no zone; the server reads
-      // a bare timestamp as UTC, which matches how the log is written.
+      // datetime-local has no zone. Treat the typed value as UTC so it matches
+      // the audit log and the on-page UTC hint.
+      if ((key === "since" || key === "until") && !/[zZ]|[+-]\d\d:\d\d$/.test(value)) {
+        params.set(key, `${value.length === 16 ? `${value}:00` : value}Z`);
+        return;
+      }
       params.set(key, value);
     });
     return params;
+  }
+
+  function writeFiltersToUrl(params) {
+    const next = new URLSearchParams();
+    params.forEach((value, key) => {
+      if (key === "q") return;
+      if (key === "request_id" || key === "event" || key === "route") {
+        next.set(key, value);
+      }
+    });
+    const hash = next.toString() ? `#audit?${next.toString()}` : "#audit";
+    if (location.hash !== hash) history.replaceState(null, "", hash);
+  }
+
+  function restoreFiltersFromUrl() {
+    const hash = String(location.hash || "");
+    if (!hash.startsWith("#audit?")) return;
+    const params = new URLSearchParams(hash.slice("#audit?".length));
+    Object.entries(FILTER_INPUTS).forEach(([key, id]) => {
+      if (key === "q") return;
+      const node = document.getElementById(id);
+      const value = params.get(key);
+      if (!node || !value) return;
+      node.value = key === "since" || key === "until" ? value.replace(/Z$/, "").slice(0, 16) : value;
+    });
   }
 
   function riskClass(score) {
@@ -140,6 +171,7 @@
     }
     try {
       const params = readFilters();
+      writeFiltersToUrl(params);
       params.set("limit", "50");
       if (append && cursor !== null) params.set("cursor", String(cursor));
       const data = await fetchJson(`/__ui__/api/audit?${params.toString()}`);
@@ -204,11 +236,17 @@
     );
   }
 
-  function exportAudit(format) {
+  async function exportAudit(format) {
     const params = readFilters();
     params.set("format", format);
-    // A plain navigation keeps the session cookie and lets the browser handle
-    // the download; no blob juggling needed.
+    const preview = await fetchJson(`/__ui__/api/audit?${readFilters().toString()}&limit=50`);
+    const ok = await AegisUI.confirm({
+      title: "确认导出审计",
+      message: "导出包含当前筛选条件，可能含敏感摘要。不会导出请求正文。",
+      detail: `格式 ${format}；当前筛选可见 ${preview.items ? preview.items.length : 0} 条；截断=${preview.next_cursor ? "是" : "否"}`,
+      confirmLabel: "导出",
+    });
+    if (!ok) return;
     window.location.href = `/__ui__/api/audit/export?${params.toString()}`;
   }
 
@@ -240,35 +278,95 @@
     }
   }
 
-  async function loadSamples() {
+  let sampleCursor = null;
+
+  async function loadSamples(append) {
     const select = document.getElementById("sample-date");
     const host = document.getElementById("sample-list");
     if (!select || !host || !select.value) return;
-    host.innerHTML = '<p class="audit-dim">加载中…</p>';
+    if (!append) sampleCursor = null;
+    host.innerHTML = append ? host.innerHTML : '<p class="audit-dim">加载中…</p>';
     try {
-      const data = await fetchJson(
-        `/__ui__/api/dangerous_samples?date=${encodeURIComponent(select.value)}&limit=50`
-      );
+      const params = new URLSearchParams();
+      params.set("date", select.value);
+      params.set("limit", "50");
+      const requestId = (document.getElementById("audit-request-id") || {}).value || "";
+      if (requestId.trim()) params.set("request_id", requestId.trim());
+      if (append && sampleCursor !== null) params.set("cursor", String(sampleCursor));
+      const data = await fetchJson(`/__ui__/api/dangerous_samples?${params.toString()}`);
+      sampleCursor = data.next_cursor;
       if (!data.items.length) {
-        host.innerHTML = '<p class="audit-dim">该日期没有样本记录。</p>';
+        if (!append) host.innerHTML = '<p class="audit-dim">该日期没有样本记录。</p>';
         return;
       }
-      host.innerHTML = data.items
+      if (!append) {
+        const ok = await AegisUI.confirm({
+          title: "查看危险样本",
+          message: "样本可能包含敏感响应内容。默认只展示结构化摘要，展开前请确认。",
+          confirmLabel: "继续查看",
+          danger: true,
+        });
+        if (!ok) {
+          host.innerHTML = '<p class="audit-dim">已取消查看原文。</p>';
+          return;
+        }
+      }
+      const rendered = data.items
         .map((item) => {
           const payload = { ...item };
           delete payload._offset;
+          const raw = payload.raw || payload.response || payload.text;
+          delete payload.raw;
+          delete payload.response;
           return (
             `<details class="audit-sample">` +
             `<summary><span class="audit-ts">${escapeHtml(formatTs(item.ts))}</span>` +
             `<code>${escapeHtml(String(item.route || item.event || "—"))}</code>` +
             `${renderTags(item.security_tags)}</summary>` +
             `<pre class="audit-json">${escapeHtml(JSON.stringify(payload, null, 2))}</pre>` +
+            (raw ? `<p class="audit-dim">原文已单独确认后展示。</p><pre class="audit-json">${escapeHtml(String(raw))}</pre>` : "") +
             `</details>`
           );
         })
         .join("");
+      const previousMore = host.querySelector("#sample-more");
+      if (previousMore) previousMore.remove();
+      host.innerHTML = (append ? host.innerHTML : "") + rendered;
+      if (sampleCursor !== null) {
+        host.innerHTML += '<button type="button" class="btn-sm-ghost" id="sample-more">加载更早样本</button>';
+        const more = document.getElementById("sample-more");
+        if (more) more.addEventListener("click", () => loadSamples(true));
+      }
     } catch (err) {
       host.innerHTML = `<p class="error-note">加载失败: ${escapeHtml(err.message)}</p>`;
+    }
+  }
+
+  async function loadFacetsAndTimeline() {
+    const facetsHost = document.getElementById("audit-facets");
+    const timelineHost = document.getElementById("audit-timeline");
+    if (facetsHost) {
+      try {
+        const facets = await fetchJson(`/__ui__/api/audit/facets?${readFilters().toString()}`);
+        const events = (facets.events || []).map((item) => `${item.key} (${item.count})`).join("、") || "无";
+        facetsHost.textContent = `事件 facets：${events}`;
+      } catch (err) {
+        facetsHost.textContent = `facets 加载失败: ${err.message}`;
+      }
+    }
+    const requestId = ((document.getElementById("audit-request-id") || {}).value || "").trim();
+    if (!timelineHost) return;
+    if (!requestId) {
+      timelineHost.textContent = "填写 request_id 后可查看 timeline。";
+      return;
+    }
+    try {
+      const timeline = await fetchJson(`/__ui__/api/audit/timeline/${encodeURIComponent(requestId)}`);
+      timelineHost.innerHTML = (timeline.items || [])
+        .map((item) => `${escapeHtml(item.ts || "")} · ${escapeHtml(item.kind || "")} · ${escapeHtml(item.event || "")} · ${escapeHtml(item.route || "")}`)
+        .join("<br>") || "该 request_id 没有 timeline。";
+    } catch (err) {
+      timelineHost.textContent = `timeline 加载失败: ${err.message}`;
     }
   }
 
@@ -280,6 +378,7 @@
   bind("audit-apply", "click", () => {
     loadAudit(false);
     loadSummary();
+    loadFacetsAndTimeline();
   });
   bind("audit-reset", "click", () => {
     Object.values(FILTER_INPUTS).forEach((id) => {
@@ -292,6 +391,21 @@
   bind("audit-more", "click", () => loadAudit(true));
   bind("audit-export-jsonl", "click", () => exportAudit("jsonl"));
   bind("audit-export-csv", "click", () => exportAudit("csv"));
+  document.querySelectorAll("[data-audit-range]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const hours = button.getAttribute("data-audit-range") === "24h" ? 24 : 1;
+      const until = new Date();
+      const since = new Date(until.getTime() - hours * 3600 * 1000);
+      const pad = (value) => String(value).padStart(2, "0");
+      const toUtcInput = (value) =>
+        `${value.getUTCFullYear()}-${pad(value.getUTCMonth() + 1)}-${pad(value.getUTCDate())}T${pad(value.getUTCHours())}:${pad(value.getUTCMinutes())}`;
+      const toLocal = toUtcInput;
+      const sinceNode = document.getElementById("audit-since");
+      const untilNode = document.getElementById("audit-until");
+      if (sinceNode) sinceNode.value = toLocal(since);
+      if (untilNode) untilNode.value = toLocal(until);
+    });
+  });
   bind("sample-load", "click", loadSamples);
   bind("audit-q", "keydown", (event) => {
     if (event.key === "Enter") {
@@ -304,8 +418,10 @@
   // read 8MB. Keeping them behind the panel gate means the overview does not
   // pay for either walk. refreshLazyPanels runs after this file, so a #audit
   // link still fills the panel.
+  restoreFiltersFromUrl();
   registerPanelLoader("audit", function () {
-    return Promise.all([loadSummary(), loadAudit(false), loadSampleDates()]);
+    restoreFiltersFromUrl();
+    return Promise.all([loadSummary(), loadAudit(false), loadSampleDates(), loadFacetsAndTimeline()]);
   });
   refreshLazyPanels();
 })();
