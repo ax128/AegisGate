@@ -3270,6 +3270,7 @@ function bindKeysUI() {
 // ─── Stats Dashboard ─────────────────────
 
 var currentStatsView = "hourly";
+var currentStatsWindow = "24h";
 
 async function loadStats() {
   var tbody = document.getElementById("stats-tbody");
@@ -3278,13 +3279,20 @@ async function loadStats() {
   showSkeleton(tbody, 6);
   try {
     var data = await fetchJson("/__ui__/api/stats");
-    var summary = await fetchJson("/__ui__/api/observability/summary?window=24h");
+    var summary = await fetchJson("/__ui__/api/observability/summary?window=" + encodeURIComponent(currentStatsWindow));
+    var series = await fetchJson("/__ui__/api/observability/timeseries?window=" + encodeURIComponent(currentStatsWindow) + "&bucket=1h");
+    var facets = await fetchJson("/__ui__/api/observability/facets?window=" + encodeURIComponent(currentStatsWindow));
     var windowNote = document.getElementById("stats-window-note");
     if (windowNote) {
       windowNote.hidden = false;
+      var dispositions = facets.disposition || {};
+      var dispositionText = Object.keys(dispositions).map(function(key) {
+        return key + " " + dispositions[key];
+      }).join(" · ") || "无";
       windowNote.textContent =
-        `近 24 小时 closed 请求 ${summary.requests || 0} · P95 ${summary.p95_latency_bucket_ms || "—"} ms` +
-        `（${summary.p95_note || "bucket estimate"}） · 完整性 ${summary.completeness || "window"}`;
+        `近 ${currentStatsWindow} closed 请求 ${summary.requests || 0} · P95 ${summary.p95_latency_bucket_ms || "—"} ms` +
+        `（${summary.p95_note || "bucket estimate"}） · 完整性 ${summary.completeness || "window"}` +
+        ` · disposition ${dispositionText} · 时序点 ${Array.isArray(series.items) ? series.items.length : 0}`;
     }
     var t = data.totals || {};
     document.getElementById("stats-total-requests").textContent = (t.requests || 0).toLocaleString();
@@ -3323,6 +3331,18 @@ async function loadStats() {
 }
 
 function bindStatsUI() {
+  document.querySelectorAll("[data-stats-window]").forEach(function(tab) {
+    tab.addEventListener("click", function() {
+      document.querySelectorAll("[data-stats-window]").forEach(function(t) {
+        t.classList.remove("active");
+        t.setAttribute("aria-selected", "false");
+      });
+      tab.setAttribute("aria-selected", "true");
+      tab.classList.add("active");
+      currentStatsWindow = tab.dataset.statsWindow || "24h";
+      loadStats();
+    });
+  });
   document.querySelectorAll("[data-stats-view]").forEach(function(tab) {
     tab.addEventListener("click", function() {
       document.querySelectorAll("[data-stats-view]").forEach(function(t) {

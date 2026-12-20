@@ -13,6 +13,19 @@ _FAKE_GATEWAY_KEY = "fake-ui-overview-key"
 _USER_AGENT = "overview-test"
 
 
+def test_ready_starting_keeps_legacy_probe_body() -> None:
+    snapshot = collect_readiness_snapshot(ready=False, hot_reloader=None)
+    body = {
+        key: value
+        for key, value in snapshot.items()
+        if key not in {"http_status", "snapshot_id"}
+    }
+    assert body["status"] == "starting"
+    assert "checks" not in body
+    assert "degraded_checks" not in body
+    assert "audit" not in body
+
+
 def test_overview_and_ready_share_snapshot_shape() -> None:
     snapshot = collect_readiness_snapshot(ready=True, hot_reloader=None)
     overview = overview_from_snapshot(snapshot)
