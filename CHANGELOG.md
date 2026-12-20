@@ -9,6 +9,12 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 
 ## [Unreleased]
 
+### Documentation（操作文档与现行实现对齐）
+
+- README、SKILL、UPSTREAM-QUICKSTART 改为默认 Compose 独立启动；外部上游只通过对应 overlay 启用。
+- `config/.env.example` 与 `config/README.md` 对齐进程环境优先、26 项启动固定配置、`luhn` 门闩和 V2 规则单一真源。
+- 控制台说明补上概览、配置历史/回滚、统计窗口和审计工作台；契约文档改为记录已落地的阶段 0–4 接口，并保留冻结的兼容例外。
+
 ### Changed（前端拆分）
 
 - 将控制台脚本按边界拆成 `config.js`、`overview.js`、`observability.js`、`rules.js`、`resources.js`，公共 `fetchJson` / CSRF / ETag 仍留在 `app.js`。
@@ -72,7 +78,7 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 
 ### Added（全面优化交付，2026-12-19）
 
-- PR-1 至 PR-4 已分别完成 V2 资源边界、敏感日志/审计、存储与 Compose 能力矩阵、启动时固定配置契约；PR-5 至 PR-8 在未合并的独立分支上继续补齐锁文件/发布闭环、规则单一真源、流式状态机 spike、架构边界守护和单进程可见性。
+- PR-1 至 PR-8 已完成 V2 资源边界、敏感日志/审计、存储与 Compose 能力矩阵、启动时固定配置契约、锁文件/发布闭环、规则单一真源、流式状态机 spike、架构边界守护和单进程可见性。
 - 默认部署契约是独立 SQLite + 单进程；Redis/PostgreSQL、外部 Docker 上游和 observability 都必须显式启用对应能力。详见 `docs/deployment-capabilities.md`。
 - 每个 PR 保留专项回归、回滚说明和独立分支；本次优化不自动合并任何 PR。
 

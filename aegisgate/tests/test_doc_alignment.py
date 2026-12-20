@@ -39,10 +39,13 @@ _DOC_FILES = (
     "README_zh.md",
     "SKILL.md",
     "WEBUI-QUICKSTART.md",
+    "WEBUI-API-CONTRACT.md",
+    "WEBUI-ROLE-EVALUATION.md",
     "UPSTREAM-QUICKSTART.md",
     "OTHER_TERMINAL_CLIENTS_USAGE.md",
     "CHANGELOG.md",
     "ROADMAP.md",
+    "SECURITY.md",
     "config/README.md",
 )
 
@@ -910,3 +913,54 @@ def test_env_example_does_not_assign_compose_environment_keys() -> None:
         f"also sets: {conflicts}. Comment those lines so copying the example "
         "does not override Compose on hot reload."
     )
+
+
+def test_operator_docs_describe_standalone_compose() -> None:
+    """Stock Compose is standalone; older guides told operators to pre-create networks."""
+    readme = (_REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    skill = (_REPO_ROOT / "SKILL.md").read_text(encoding="utf-8")
+    upstream = (_REPO_ROOT / "UPSTREAM-QUICKSTART.md").read_text(encoding="utf-8")
+    assert "stock `docker-compose.yml` is standalone" in readme
+    assert "create `cliproxyapi_default` and `sub2api-deploy_sub2api-network` first" not in readme
+    assert "默认引用上述 external networks" not in skill
+    assert "docker network create cliproxyapi_default || true" not in skill
+    assert "仓库自带 Compose 默认注入" not in upstream
+    assert "docker-compose.integrations.cliproxy.yml" in upstream
+
+
+def test_env_example_pins_current_reload_contract() -> None:
+    from aegisgate.core.hot_reload import _IMMUTABLE_FIELDS
+
+    example = (_REPO_ROOT / "config" / ".env.example").read_text(encoding="utf-8")
+    cited = re.search(r"The (\d+) security-critical", example)
+    assert cited, "config/.env.example no longer states the immutable-field count"
+    assert int(cited.group(1)) == len(_IMMUTABLE_FIELDS), (
+        f"hot_reload pins {len(_IMMUTABLE_FIELDS)} fields but config/.env.example "
+        f"says {cited.group(1)}."
+    )
+    assert "process environment > .env > defaults" in example
+    assert "Hot reload applies keys" not in example
+    assert "medium (default): policy YAML risk_threshold, unscaled" in example
+
+
+def test_config_readme_matches_current_redaction_and_v2_rules() -> None:
+    readme = (_REPO_ROOT / "config" / "README.md").read_text(encoding="utf-8")
+    assert "`luhn` 是门闩" in readme
+    assert "只做观测，不改变任何脱敏结果" not in readme
+    assert "_DEFAULT_DANGEROUS_COMMAND_PATTERNS" not in readme
+    assert "ui_config_history.jsonl" in readme
+    assert "gw_forwards.json" in readme
+
+
+def test_webui_quickstart_covers_current_console() -> None:
+    quickstart = (_REPO_ROOT / "WEBUI-QUICKSTART.md").read_text(encoding="utf-8")
+    for needle in (
+        "/__ui__/api/overview",
+        "15m",
+        "config/rollback",
+        "request_id",
+        "timeline",
+        "配置历史",
+    ):
+        assert needle in quickstart, f"WEBUI-QUICKSTART.md missing {needle}"
+    assert "POST /__ui__/api/config/rollback" in quickstart

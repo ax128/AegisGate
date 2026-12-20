@@ -37,6 +37,10 @@ def test_contract_document_freezes_stage_zero_gates() -> None:
     assert missing == [], f"contract freeze is missing: {missing}"
     assert "v1_token" not in text
     assert "v2_token" not in text
+    assert "阶段 0–4 已合入" in text
+    assert "ui.config.rollback" in text
+    assert "/__ui__/api/config/history" in text
+    assert "不得表现为可用。现行" in text
 
 
 def test_token_observability_labels_stay_closed() -> None:
