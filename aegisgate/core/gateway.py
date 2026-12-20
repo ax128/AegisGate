@@ -1134,6 +1134,9 @@ async def security_boundary_middleware(request: Request, call_next):
     if injected_tenant_id:
         boundary["tenant_id"] = injected_tenant_id
     request.state.security_boundary = boundary
+    from aegisgate.core.stats import bind_closed_disposition_scope
+
+    bind_closed_disposition_scope(request.scope)
     route_label = _observability_route_label(request.url.path)
     started_at = time.perf_counter()
     method = request.method.upper()
