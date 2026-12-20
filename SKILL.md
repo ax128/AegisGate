@@ -75,14 +75,13 @@ cd /path/to/AegisGate
 ## 4) How to start AegisGate with Docker? 推荐安装方式
 
 ```bash
-docker network create cliproxyapi_default || true
-docker network create sub2api-deploy_sub2api-network || true
+# stock compose 是独立档案：不依赖 external network，也不注入 Docker 上游。
 docker compose up -d --build
 docker compose ps
 docker compose logs -f aegisgate
 ```
 
-说明：仓库自带 `docker-compose.yml` 默认引用上述 external networks；如果你的环境不需要这些上游网络，需先覆盖或移除对应 network 挂载，再启动。
+说明：干净主机可直接启动。需要联调 CLIProxyAPI / Sub2API / AIClient-2-API 时，只创建对应外部网络，并叠加匹配的 `docker-compose.integrations.<provider>.yml`。不要把外部联调配置混进默认 Compose。
 
 健康检查：
 

@@ -4,6 +4,7 @@
 > 审查基线：`main` / `b03c2ac44fb8dd86e62cfd0b51263ab5ce3c3f57`
 > 工作树：审查开始时干净；本文档记录本次审查与优化交付范围。
 > 说明：下文保留审查基线问题与建议；当前实现状态以代码、`CHANGELOG.md` 和 `ROADMAP.md` 为准。
+> WebUI 优化 PR #146–#155 已合入 `main`。操作口径以 `WEBUI-QUICKSTART.md` 与 `WEBUI-API-CONTRACT.md` 为准。
 
 ## 0. 结论摘要
 

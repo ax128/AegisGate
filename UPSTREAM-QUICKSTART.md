@@ -39,19 +39,37 @@ http://<网关IP>:18080/v1/__gw__/t/<PORT>
 
 ### Docker 服务映射（优先级高于端口回退）
 
-仓库自带 Compose 默认注入：
+仓库自带的默认 `docker-compose.yml` **不注入** `AEGIS_DOCKER_UPSTREAMS`，也不附加外部网络。默认路径是主机端口路由：把上游端口映射到宿主机，客户端走 `/v1/__gw__/t/<PORT>`。
 
+若网关与上游都在 Docker 中，且希望走容器服务名，使用对应 overlay，并只创建该上游的外部网络：
+
+```bash
+# CLIProxyAPI
+docker network create cliproxyapi_default
+docker compose -f docker-compose.yml -f docker-compose.integrations.cliproxy.yml up -d
+
+# Sub2API
+docker network create sub2api-deploy_sub2api-network
+docker compose -f docker-compose.yml -f docker-compose.integrations.sub2api.yml up -d
+
+# AIClient-2-API
+docker network create aiclient2api_default
+docker compose -f docker-compose.yml -f docker-compose.integrations.aiclient2api.yml up -d
 ```
-AEGIS_DOCKER_UPSTREAMS=8317:cli-proxy-api,8080:sub2api,3000:aiclient2api
-```
+
+各 overlay 默认注入的映射是：
+
+| Overlay | 默认 `AEGIS_DOCKER_UPSTREAMS` | 生成的 upstream_base |
+| --- | --- | --- |
+| `docker-compose.integrations.cliproxy.yml` | `8317:cli-proxy-api` | `http://cli-proxy-api:8317/v1` |
+| `docker-compose.integrations.sub2api.yml` | `8080:sub2api` | `http://sub2api:8080/v1` |
+| `docker-compose.integrations.aiclient2api.yml` | `3000:aiclient2api` | `http://aiclient2api:3000/v1` |
 
 这些映射会生成 `<PORT> -> http://<SERVICE>:<PORT>/v1` 的 token 绑定，**优先级高于同名数字端口回退**。它们只有在 AegisGate 容器与上游共享 Docker 网络、且能解析对应服务名时才生效。
 
-仓库自带 Compose 默认只附加 CLIProxyAPI 与 Sub2API 的外部网络。因此：
-
-- `8317:cli-proxy-api`、`8080:sub2api` 在补齐外部网络后可直接工作。
-- `3000:aiclient2api` **默认不可用**——需要你自行补齐网络连通性，否则应移除该映射并改用主机端口路由。
+- 同时叠加多个 provider overlay 时，必须显式设置包含全部映射的 `AEGIS_DOCKER_UPSTREAMS`，并确保每个被引用的外部网络都已存在。
 - 如果容器无法解析或访问服务名，请优先把上游端口映射到宿主机并使用端口路由。
+- `docker-compose.integrations.yml` 只是兼容 overlay，本身不附加外部网络，也不会注入不可达的 Docker 上游。
 
 ## 远程部署（网关与上游不在同一台服务器）
 

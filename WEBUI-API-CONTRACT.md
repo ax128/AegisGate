@@ -1,9 +1,9 @@
-# AegisGate WebUI 阶段 0 契约冻结
+# AegisGate WebUI API 契约
 
-> 基线：`main` / `71e6a754a96d6b613dd96e6f98a7c64b03e7438d`  
-> 范围：仅阶段 0.1。本文冻结配置来源、保存事务、Token 兼容、审计事件、敏感字段和状态真值表。  
-> 后续 PR 必须按本文实施；若实现与本文冲突，先改契约再改代码。  
-> 本文不改变运行时行为。配置保存改造、敏感展示、审计补齐分别在 PR-UI-1 / PR-UI-2 落地。
+> 冻结基线：`main` / `71e6a754a96d6b613dd96e6f98a7c64b03e7438d`  
+> 现行状态：阶段 0–4 已合入 `main`。本文继续冻结配置来源、保存事务、Token 兼容、审计事件、敏感字段和状态真值表。  
+> 若实现与本文冲突，先改契约再改代码。操作说明见 `WEBUI-QUICKSTART.md`。  
+> 阶段 0 冻结时本文不改变运行时行为；后续实现已按本文落地。
 
 仓库根目录的 `docs/` 被 `.gitignore` 排除，因此契约文档放在仓库根目录，与 `WEBUI-QUICKSTART.md` 同一层。控制台文档页仍是允许名单，本文不会被 `/__ui__/api/docs` 自动发布。
 
@@ -11,7 +11,7 @@
 
 ## 0. 与方案的实施差异
 
-对照当前代码后，执行口径相对 `WEBUI_OPTIMIZATION_PROPOSAL.md` 做了这些调整。后续 PR 以当前代码为准。
+对照当前代码后，执行口径相对方案稿做了这些调整。现行实现以当前代码和本文为准。
 
 | 差异 | 原因 | 影响 |
 | --- | --- | --- |
@@ -19,7 +19,7 @@
 | `init_config` 继续保留两套目录解析：规则 YAML 走策略目录，`.env` 走运行时配置目录 | `paths.py` 已写明 bootstrap 规则目录与运行时密钥目录是两个问题 | PR-UI-1 只统一 `.env` / Settings / hot reload / UI 读写 / ETag 到 `config_dir()`；不把规则 bootstrap 强行并入 |
 | 现有测试大量 `monkeypatch` `gateway_ui_config._ENV_PATH`，并把 `reload_settings` stub 成 `lambda: None` | 这些测试钉的是控制台保存契约，不是热更新内部实现 | PR-UI-1 保留 `_ENV_PATH` 作为可覆盖入口；测试 stub 必须返回结构化成功结果。`reload_settings()` 返回 `None` 按失败处理，避免把缺失结果当成热更新成功 |
 | 阶段 0 浏览器 smoke 在本仓库没有 Playwright/Selenium，CI 也没有浏览器 | 现有 UI 测试用 `TestClient` + 前端结构断言 | PR-UI-3 用同一套登录/CSRF/保存/冲突/掩码/重启/退出的 HTTP 会话 smoke，并断言前端提交与展示钩子；不引入新的浏览器依赖 |
-| 统计目前只在 v1 `openai_compat` 完成点记录 | v2 / Forward 尚未调用 `stats.record` | PR-UI-5 在各路径的单一完成点补采集，并用请求级标记防止重复计数 |
+| 统计曾只在 v1 `openai_compat` 完成点记录 | 阶段 0 冻结时 v2 / Forward 尚未调用 `stats.record` | PR-UI-5 已在各路径的单一完成点补采集，并用请求级标记防止重复计数 |
 | Token 列表在阶段 0 继续返回完整 token | 现有控制台复制流程依赖该字段 | 观察类 JSON、日志、Trace、Prometheus、审计仍不得出现 Token 原值 |
 
 阶段 0 明确不做：
@@ -33,26 +33,26 @@
 
 ## 1. 旧计划问题状态表
 
-`PROJECT_OPTIMIZATION_PLAN.md` 的审查基线是 `b03c2ac...`。下表按当前 HEAD 校准，是后续 WebUI PR 的阻断交付物。
+`PROJECT_OPTIMIZATION_PLAN.md` 的审查基线是 `b03c2ac...`。下表按现行 `main` 校准。
 
 | 旧计划问题 | 当前状态 | 处理方式 |
 | --- | --- | --- |
 | F-01 / F-02 v2 资源边界 | v2 已使用 `read_request_body_limited()`，非流式响应使用 `v2_max_response_body_bytes` | 只补缺失回归，不在 WebUI PR 中重写 |
-| F-03 v1 URL 日志凭据 | 主路径已使用 `safe_url_for_log()` | 不重复实现；WebUI 仍需单独处理配置 JSON 回显 |
+| F-03 v1 URL 日志凭据 | 主路径已使用 `safe_url_for_log()`；配置 JSON 对 URL/DSN 去掉 userinfo 并掩码 query value | 保持；掩码展示值不得回写 `.env` |
 | F-04 Docker Redis/PostgreSQL extra | 镜像默认 SQLite + semantic，存储 extra 需显式构建 | 不纳入 WebUI 范围，只记录证据 |
 | F-05 Redis 一次性消费 | 属存储实现，非 WebUI | 不纳入本方案 |
 | F-06 热更新误报启动时资源 | `_IMMUTABLE_FIELDS` 已包含路由、后台任务、路径和流式扫描等启动时固定项；控制台已提示需重启 | 阶段 0 继续把启动项标为 pending，不报告 applied |
 | F-07 / F-08 v2 扫描上限与连接池等待 | 已有独立 `v2_pool_timeout_seconds` 与响应上限 | 不纳入 WebUI 范围 |
 | F-09 audit sink 轮转/健康 | 当前代码已有轮转、失败计数和 `/ready` 展示 | 从“未实现”列表移除，只校准 WebUI 语义 |
-| F-10 配置非法值 fail-fast | Settings 已有 Literal / 依赖校验和 `postgresql -> postgres` 归一化；UI Boolean 仍把未知字符串当成 `False` | 重点补 UI 严格解析和来源解释 |
+| F-10 配置非法值 fail-fast | Settings 已有 Literal / 依赖校验和 `postgresql -> postgres` 归一化；UI Boolean 未知字符串返回 `invalid_boolean` | 保持严格解析和来源解释 |
 | F-11 依赖锁定 / 镜像 digest | 已有 `uv.lock` 和 `Dockerfile` 基础镜像 digest | 不在 WebUI PR 中重复实现 |
 | F-12 默认 Compose 外部网络 | 默认 Compose 已是独立档案，外部联调使用 overlay | 不把已完成的网络拆分再次纳入 WebUI 范围 |
 | F-13 CI 质量门禁 | 不在 WebUI 方案范围 | 不纳入 |
-| 配置来源 / 配置目录统一 | Settings、hot reload、UI 读写仍使用 `<cwd>/config/.env`；密钥等路径已走 `config_dir()`。启动时进程环境优先，热更新时 `.env` 可覆盖进程环境 | 阶段 0 硬门禁，并纳入 Compose 兼容 |
-| WebUI 配置真实性 | 先写 `.env` 再调用会吞掉异常的 reload；配置写入没有排他锁 | 阶段 0 |
-| WebUI 敏感展示 | `upstream_base_url`、`redis_url`、`semantic_service_url` 等可直接回显；掩码回写协议缺失 | 阶段 0，前后端同时改 |
-| 控制面审计统一 | Token 写入、Compose 写入、清空统计缺少统一控制面事件 | 阶段 0 |
-| Token 路径日志泄露 | route label 已封闭为 `token_v1` / `token_v2`；无效 Token 早退日志和 UI Token 兼容路径调试日志仍可能记录原始 path | 阶段 0.3；不得改名 label 枚举 |
+| 配置来源 / 配置目录统一 | Settings、hot reload、UI 读写都走 `config_dir()`；启动和热更新都是进程环境变量 > `.env` > 默认值 | 保持；Compose 注入键在控制台只读 |
+| WebUI 配置真实性 | 配置保存走锁内 ETag、结构化 reload 和失败回滚 | 保持事务真值表 |
+| WebUI 敏感展示 | URL/DSN 读取时安全化；掩码回写协议已落地 | 保持 |
+| 控制面审计统一 | Token、Compose、清空统计及既有控制面写操作写入版本化事件 | 保持 `ui.<resource>.<operation>` |
+| Token 路径日志泄露 | route label 保持 `token_v1` / `token_v2`；兼容 Token 路径写入日志和审计前脱敏 | 不得改名 label 枚举 |
 
 ---
 
@@ -118,7 +118,7 @@ POST /__ui__/api/config
 - 不允许通过 patch 写入未列入元数据的字段。
 - 未知 Boolean 字符串返回 `400 invalid_boolean`，不得再静默变成 `false`。
 
-`history` / `rollback` 属于阶段 2。阶段 0 若提前占位，必须返回稳定的 `feature_not_ready`，不得产生隐式历史或回滚行为。
+`GET /__ui__/api/config/history` 与 `POST /__ui__/api/config/rollback` 已启用。阶段 0 若提前占位，必须返回稳定的 `feature_not_ready`，不得产生隐式历史或回滚行为；该占位约束在阶段 2 落地后结束。回滚强制具体 `If-Match`，并复用锁、来源冲突、reload 和 `degraded` 语义。
 
 ### 3.2 应用响应
 
@@ -177,7 +177,7 @@ POST /__ui__/api/config
 | `env_write_failed` | 500 | 写盘失败 |
 | `reload_failed` | 409 或 500 | 热更新失败且已恢复 |
 | `reload_degraded` | 503 | 热更新失败且恢复失败或未知 |
-| `feature_not_ready` | 404 或 501 | 阶段 2 接口尚未启用 |
+| `feature_not_ready` | 404 或 501 | 阶段 0 占位码；阶段 2 接口启用后不再返回 |
 
 ---
 
@@ -239,6 +239,7 @@ POST /__ui__/api/config
 ```text
 ui.config.validate
 ui.config.update
+ui.config.rollback
 ui.token.create
 ui.token.update
 ui.token.delete
@@ -300,6 +301,7 @@ ui.restart.request
 | --- | --- | --- | --- |
 | `/__ui__/api/config` | 有 | 有则校验，无则放行 | 保持；WebUI 始终携带 |
 | `/__ui__/api/config/validate` `/apply` | 不适用 | 强制具体值 | 新增 |
+| `/__ui__/api/config/rollback` | 不适用 | 强制具体值 | 阶段 2 启用 |
 | 规则 / 动作映射 / Compose / 精确值 | 有 | 有则校验，无则放行 | 保持 |
 | `/__ui__/api/request_redaction/settings` | 有 | 强制具体值 | 保持 |
 | `/__ui__/api/tokens` | 阶段 0 新增 | 阶段 0 不强制，避免打断旧客户端 | 新增 ETag，不强制 If-Match |
@@ -332,11 +334,11 @@ ui.restart.request
 
 ---
 
-## 10. 后续阶段接口占位
+## 10. 后续阶段接口
 
-以下接口在对应阶段出口前不得表现为可用：
+阶段 0 冻结时，下列接口在对应阶段出口前不得表现为可用。现行 `main` 上它们已经落地：
 
-- 阶段 1：`GET /__ui__/api/overview` 与运行态 generation；统计扩展。
+- 阶段 1：`GET /__ui__/api/overview` 与运行态 generation；`/__ui__/api/observability/summary|timeseries|facets`。
 - 阶段 2：配置字段体验；`GET /__ui__/api/config/history`、`POST /__ui__/api/config/rollback`。
 - 阶段 3：审计 `request_id` 列表过滤、facets、timeline。
-- 阶段 4：前端拆分；只读角色仅评估，不在本方案实现完整 RBAC。
+- 阶段 4：前端拆分；只读角色仅评估，见 `WEBUI-ROLE-EVALUATION.md`，不实现完整 RBAC。

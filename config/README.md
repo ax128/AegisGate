@@ -17,8 +17,14 @@ Docker 运行时挂载本目录。当前版本已支持对部分文件做轮询�
 | `.env.example` | 全部面向用户的可调项清单与注释（内部灰度开关不列） | 是 | — | 否 |
 | `gw_tokens.json` | token → 上游映射 | 否 | 是 | 是 |
 | `gw_tokens.json.example` | token 映射模板 | 是 | — | 否 |
+| `gw_forwards.json` | 整域名转发规则 | 否 | 是 | 否 |
+| `gw_forwards.json.example` | 转发规则模板 | 是 | — | 否 |
+| `.gw_forwards.json.hosts` | 上次成功加载的转发域名清单，坏文件时按它 fail-closed，权限 `0600` | 否 | — | 否 |
 | `model_map.json` | compat 模式的全局模型映射 + `allowed_models` 扩展 | 是 | **否，需重启** | 否 |
 | `stats.json` | 请求统计持久化（`core/stats.py` 运行时写入） | 否 | — | 否 |
+| `ui_config_history.jsonl` | 控制台配置历史：只保存字段名、类型、来源、状态和随机版本号 | 否 | — | 否 |
+| `ui_config_snapshots/` | 加密后的配置回滚快照，目录 `0700`、文件 `0600` | 否 | — | **是** |
+| `.ui_keys/` | 配置历史加密密钥，与历史/审计文件分开放；目录 `0700`、`config_history.key` 为 `0600` | 否 | — | **是** |
 | `aegis_gateway.key` | 网关密钥 / UI 登录密码，首启生成 `0600` | 否 | 否 | **是** |
 | `aegis_fernet.key` | 脱敏映射加密密钥（Fernet），首启生成 `0600`。控制台轮换会先把当前密钥写入 `aegis_fernet_prev.key`，这一步失败则中止且当前文件不变。设置了 `AEGIS_ENCRYPTION_KEY` 时拒绝轮换 | 否 | 否 | **是** |
 | `aegis_proxy_token.key` | 反向代理互信凭据（见 [README_zh.md §1.7](../README_zh.md#17-自定义-http-头)），首启生成 `0600`。控制台轮换在写文件成功后对当前网关进程立即生效；Caddy 仍只在启动时读一次，重载前不会自动换成新 token。手改文件不会热加载 | 否 | 否 | **是** |
@@ -59,12 +65,14 @@ Docker 运行时挂载本目录。当前版本已支持对部分文件做轮询�
     `DE_VAT_ID` / `AT_SV_NR` 这些规则是按**形状**匹配的（`CARD` 是任意 13–16 位数字串），一个 15 位
     订单号照样命中。给规则加
     `validator: luhn | cn_id | iban_mod97 | de_vat | at_sv_nr` 之后，命中的值会再过一次校验位。
-    - **它只做观测，不改变任何脱敏结果**：校验失败的值**照旧脱敏**，只是在该请求的 filter report 里
-      多记一笔 `validator_failed: {规则 id: 个数}`（进 `audit.jsonl` 与统计，**不回给客户端**），
-      并计一个 `aegisgate_pii_validator_failures_total{validator=...}` 指标。用它先量出自己流量上的
-      误报量级，再决定要不要付「校验失败就不脱敏」的成本。
-    - **生效面**：目前只有 **V1 请求 pipeline**（`filters/redaction.py`）读它；responses sanitizer 与
-      V2 转发面忽略它但**继续脱敏**，所以不存在「某一面漏脱敏」的风险。无法识别的名字等同于没写。
+    - **`luhn` 是门闩，其余校验位只做观测。** `CARD` 未通过 Luhn 的 13–16 位数字**不会**标成
+      `CARD`，原文保留；请求管道、转发层和 V2 共用这条规则。`CN_ID` / `IBAN` / `DE_VAT_ID` /
+      `AT_SV_NR` 校验失败时**照旧脱敏**，只是在该请求的 filter report 里多记一笔
+      `validator_failed: {规则 id: 个数}`（进 `audit.jsonl` 与统计，**不回给客户端**），
+      并计一个 `aegisgate_pii_validator_failures_total{validator=...}` 指标。
+    - **生效面**：观测失败计数目前只有 **V1 请求 pipeline**（`filters/redaction.py`）记录；
+      `luhn` 门闩在 V1 请求 pipeline、转发层（`adapters/openai_compat/sanitize.py`）和 V2
+      （`adapters/v2_proxy/router.py`）三处都生效。无法识别的名字等同于没写。
     - **注意路由差异**：`/v1/chat/completions`、`/v1/responses`、`/v1/messages` 使用低误报（relaxed）
       规则集，其中**不含** `CARD` / `CN_ID` / `IBAN` / `DE_VAT_ID` / `AT_SV_NR` / `DE_STEUERNR`，所以这
       几条主协议路由上校验器根本不会触发。
@@ -72,18 +80,16 @@ Docker 运行时挂载本目录。当前版本已支持对部分文件做轮询�
     - **控制台不提供该字段的编辑入口**：已有规则上的 `validator` 在控制台编辑后会**保留**（写入只拷贝
       白名单里的键），但控制台**新建**的规则不会有它，要加得手改 YAML。
     - **已有部署不会自动升级**：`ensure_config_dir` 不覆盖已存在的 `config/security_filters.yaml`，
-      所以老环境的那份**不会自动获得 `validator`**，校验位在那里不生效（没有安全后果，照旧脱敏，
-      但量不到误报）。需要的话手工补上，或备份后删除该文件让它重新生成。
+      所以老环境的那份**不会自动获得 `validator`**。缺 `luhn` 时，未过校验的 13–16 位数字仍会被标成
+      `CARD`；其它校验位缺失只影响误报观测，照旧脱敏。需要的话手工补上，或备份后删除该文件让它重新生成。
   - **控制台写入也建备份**：`core/rules_write.py` 在每一次成功写入前都会存一份 `.bak-<时间戳>`，并按
     `_MAX_BACKUPS` 保留最近若干份、自动清理更旧的。文档内容未变时不写、也不轮换备份。备份落在被编辑
     的那个文件旁边——Docker 下是挂载的配置目录，裸机下是包内策略目录，因此 `.gitignore` 里的
     `*.yaml.bak-*` 规则没有做路径限定。
 
-- **v2 的危险命令规则另有一份内置副本**：`aegisgate/adapters/v2_proxy/router.py` 的
-  `_DEFAULT_DANGEROUS_COMMAND_PATTERNS` 会被**无条件编译**，然后再追加 YAML 里的
-  `sanitizer.command_patterns`。两边 id 相同（`web_http_smuggling_cl_te` / `_te_cl` / `_te_te` /
-  `web_http_response_splitting` / `web_http_obs_fold_header`），因此**从控制台删掉这五条并不能让 v2
-  停止命中**。收敛为「YAML 缺失时才兜底」记录在 [ROADMAP.md](../ROADMAP.md) R3。
+- **v2 的危险命令规则与 V1 共用同一份加载结果**：`aegisgate/adapters/v2_proxy/router.py` 只编译
+  规则加载器返回的 `sanitizer.command_patterns`。规则文件缺失时走 `security_rules.py` 的内置默认
+  快照；控制台改的就是当前部署正在用的那份 YAML。单一真源见 [ROADMAP.md](../ROADMAP.md) R3。
 
 ### 2. 运行参数（.env）
 
@@ -104,7 +110,7 @@ Docker 运行时挂载本目录。当前版本已支持对部分文件做轮询�
 | `AEGIS_LOG_LEVEL` | 日志等级 | `info` / `debug` |
 | `AEGIS_LOG_FULL_REQUEST_BODY` | DEBUG 下是否打印完整请求体 | `false` / `true` |
 | `AEGIS_LOG_JSON` | 日志按行输出 JSON 对象（OTel span 活跃时带 `trace_id` / `span_id`）。作用于 `aegisgate` logger 的**全部** handler，stderr 与 `logs/aegisgate/YY/MM/DD.log` **落盘格式同时改变**；支持热更新 | `false` / `true` |
-| `AEGIS_SECURITY_LEVEL` | 安全档位（`medium` 默认：宽松仅高危拦截；`low`：极宽松基本只脱敏；`high`：全量检测） | `low` / `medium` / `high` |
+| `AEGIS_SECURITY_LEVEL` | 安全档位（`medium` 默认：中性档，按策略 YAML 声明的 `risk_threshold`；`low`：极宽松基本只脱敏；`high`：全量检测） | `low` / `medium` / `high` |
 | `AEGIS_ENABLE_SEMANTIC_MODULE` | 启用语义复核（灰区门控：仅当风险评分落在 `(AEGIS_SEMANTIC_GRAY_LOW, AEGIS_SEMANTIC_GRAY_HIGH)` 才触发） | `true` / `false` |
 | `AEGIS_SEMANTIC_SERVICE_URL` | 当前主链路使用的语义服务地址；留空时**仅灰区触发**会记录 `semantic_service_unconfigured` 并降级（不做语义风险抬升） | 语义服务 URL / 空 |
 | `AEGIS_SEMANTIC_GRAY_LOW` | 语义复核灰区下界（0–1） | `0.25` |
