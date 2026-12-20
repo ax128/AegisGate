@@ -15,6 +15,14 @@ _SENSITIVE_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 _URL_RE = re.compile(r"https?://[^\s]+", re.IGNORECASE)
+_TOKEN_ROUTE_RE = re.compile(
+    r"(/(?:v1|v2)/__gw__/t/)([^/?#]+)((?:__[a-z]+)?)",
+    re.IGNORECASE,
+)
+_UI_TOKEN_COMPAT_RE = re.compile(
+    r"(/__ui__/api/tokens/)(?!probe(?:/|$))([^/?#]+)",
+    re.IGNORECASE,
+)
 _CREDENTIAL_ASSIGNMENT_RE = re.compile(
     r"(?i)(\b(?:authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|"
     r"id[_-]?token|auth[_-]?token|token|password|passwd|secret|signature|credential|"
@@ -26,6 +34,19 @@ _CREDENTIAL_ASSIGNMENT_RE = re.compile(
 def _sensitive_key(key: object) -> bool:
     normalized = re.sub(r"[^a-z0-9_-]+", "_", str(key or "").strip().lower())
     return bool(_SENSITIVE_KEY_RE.search(normalized))
+
+
+def safe_path_for_log(value: object) -> str:
+    """Strip raw gateway tokens from request paths before they reach logs."""
+
+    text = str(value or "")
+
+    def _token_route(match: re.Match[str]) -> str:
+        version = "token_v1" if "/v1/" in match.group(1) else "token_v2"
+        return f"{match.group(1)}{version}{match.group(3)}"
+
+    text = _TOKEN_ROUTE_RE.sub(_token_route, text)
+    return _UI_TOKEN_COMPAT_RE.sub(r"\1{token_compat}", text)
 
 
 def safe_url_for_log(value: object) -> str:
@@ -72,7 +93,8 @@ def safe_payload_for_log(value: object) -> object:
 def safe_text_for_log(value: object, *, max_chars: int = 600) -> str:
     """Return bounded text with common credential assignments masked."""
 
-    text = _URL_RE.sub(lambda match: safe_url_for_log(match.group(0)), str(value or ""))
+    text = safe_path_for_log(value)
+    text = _URL_RE.sub(lambda match: safe_url_for_log(match.group(0)), text)
     text = _CREDENTIAL_ASSIGNMENT_RE.sub(r"\1***", text)
     return text[:max_chars]
 

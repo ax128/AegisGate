@@ -205,6 +205,8 @@ curl -X POST http://127.0.0.1:18080/__ui__/api/config \
 
 ### 4.2 上游连通性测试
 
+Token 更新和删除走 `PATCH/DELETE /__ui__/api/tokens`，请求体携带目标 Token，避免把 Token 放进 URL。旧的 `PATCH/DELETE /__ui__/api/tokens/{token}` 仅作兼容层，审计和日志会把该路径写成 `/__ui__/api/tokens/{token_compat}`。
+
 Token 表单里的「测试连通性」按钮对应 `POST /__ui__/api/tokens/probe`，由**网关**向你填的上游发一次请求，把结果直接显示在表单里。上游返回 `401` / `403` 会被标为正常——说明地址通了，只是要带上客户端自己的 API key。
 
 这是控制台里唯一一个主动对外发起请求的接口，因此边界是收紧的：

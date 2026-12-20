@@ -59,8 +59,36 @@ def configure_logging(level: str = "INFO", json_format: bool = False) -> None:
     formatter = JSONFormatter() if json_format else build_default_formatter()
     for handler in logger.handlers:
         handler.setFormatter(formatter)
+    _install_access_log_redaction()
     if json_format:
         logger.info("structured JSON logging enabled")
+
+
+class _RedactTokenPathFilter(logging.Filter):
+    """Keep raw gateway tokens out of uvicorn access records."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        from aegisgate.util.safe_logging import safe_path_for_log
+
+        if isinstance(record.msg, str):
+            record.msg = safe_path_for_log(record.msg)
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                safe_path_for_log(arg) if isinstance(arg, str) else arg
+                for arg in record.args
+            )
+        elif isinstance(record.args, dict):
+            record.args = {
+                key: safe_path_for_log(value) if isinstance(value, str) else value
+                for key, value in record.args.items()
+            }
+        return True
+
+
+def _install_access_log_redaction() -> None:
+    access_logger = logging.getLogger("uvicorn.access")
+    if not any(isinstance(item, _RedactTokenPathFilter) for item in access_logger.filters):
+        access_logger.addFilter(_RedactTokenPathFilter())
 
 
 def _current_trace_ids() -> tuple[str, str]:

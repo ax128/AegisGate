@@ -53,7 +53,7 @@ from aegisgate.core.process_identity import (
     process_identity_payload,
 )
 from aegisgate.util.masking import mask_for_log
-from aegisgate.util.safe_logging import safe_url_for_log
+from aegisgate.util.safe_logging import safe_path_for_log, safe_url_for_log
 from aegisgate.util.request_body import read_request_body_limited
 
 # --- Re-exports from sub-modules (backward compatibility) ---
@@ -607,7 +607,7 @@ class GWTokenRewriteMiddleware:
         mapping = gw_tokens_get(token)
         if not mapping:
             logger.warning(
-                "gw_token not found token=%s path=%s", mask_for_log(token), path
+                "gw_token not found token=%s path=%s", mask_for_log(token), safe_path_for_log(path)
             )
             with trace_span(
                 "gateway.request",
@@ -790,7 +790,7 @@ class GWTokenRewriteMiddleware:
             new_path = f"/{version}"
         logger.debug(
             "gw_token_rewrite path=%s -> %s token=%s… mode=%s",
-            path,
+            safe_path_for_log(path),
             new_path,
             token[:6],
             filter_mode or "default",
@@ -1106,7 +1106,7 @@ async def security_boundary_middleware(request: Request, call_next):
                 logger.warning(
                     "boundary reject local ui host=%s path=%s",
                     client_ip,
-                    request_path,
+                    safe_path_for_log(request_path),
                 )
                 detail = (
                     "local ui only allowed from internal network"
@@ -1182,7 +1182,7 @@ async def security_boundary_middleware(request: Request, call_next):
             return finish(await call_next(request))
 
         logger.debug(
-            "boundary enter method=%s path=%s", request.method, request.url.path
+            "boundary enter method=%s path=%s", request.method, safe_path_for_log(request.url.path)
         )
 
         if settings.enforce_loopback_only:
@@ -1191,7 +1191,7 @@ async def security_boundary_middleware(request: Request, call_next):
                 logger.warning(
                     "boundary reject non-loopback host=%s path=%s",
                     client_host,
-                    request.url.path,
+                    safe_path_for_log(request.url.path),
                 )
                 return await finish_drain("loopback_only_reject", 403)
 
@@ -1201,7 +1201,7 @@ async def security_boundary_middleware(request: Request, call_next):
                 logger.warning(
                     "boundary reject admin rate limit host=%s path=%s",
                     client_ip,
-                    request.url.path,
+                    safe_path_for_log(request.url.path),
                 )
                 return await finish_drain(
                     "admin_rate_limited",
@@ -1212,7 +1212,7 @@ async def security_boundary_middleware(request: Request, call_next):
                 logger.warning(
                     "boundary reject admin endpoint from non-internal host=%s path=%s",
                     client_ip,
-                    request.url.path,
+                    safe_path_for_log(request.url.path),
                 )
                 return await finish_drain(
                     "admin_endpoint_network_restricted",
@@ -1258,13 +1258,13 @@ async def security_boundary_middleware(request: Request, call_next):
                     )
                     logger.debug(
                         "using default upstream for internal v1 path=%s client=%s",
-                        request.url.path,
+                        safe_path_for_log(request.url.path),
                         client_ip,
                     )
                 else:
                     logger.warning(
                         "boundary reject non-internal default-upstream request path=%s client=%s",
-                        request.url.path,
+                        safe_path_for_log(request.url.path),
                         client_ip,
                     )
                     return await finish_drain(
@@ -1276,7 +1276,7 @@ async def security_boundary_middleware(request: Request, call_next):
                 client_ip = _real_client_ip(request)
                 logger.warning(
                     "boundary reject non-token request path=%s client=%s hint=set AEGIS_UPSTREAM_BASE_URL or use token path",
-                    request.url.path,
+                    safe_path_for_log(request.url.path),
                     client_ip,
                 )
                 return await finish_drain(
@@ -1287,7 +1287,7 @@ async def security_boundary_middleware(request: Request, call_next):
 
         if protected_v2 and not bool(request.scope.get("aegis_token_authenticated")):
             logger.warning(
-                "boundary reject non-token v2 request path=%s", request.url.path
+                "boundary reject non-token v2 request path=%s", safe_path_for_log(request.url.path)
             )
             return await finish_drain(
                 "token_route_required",
@@ -1315,7 +1315,7 @@ async def security_boundary_middleware(request: Request, call_next):
         if header_conflict_reason is not None:
             logger.warning(
                 "boundary reject raw header conflict path=%s reason=%s",
-                request.url.path,
+                safe_path_for_log(request.url.path),
                 header_conflict_reason,
             )
             return await finish_drain(
@@ -1337,12 +1337,14 @@ async def security_boundary_middleware(request: Request, call_next):
                 content_length = int(content_length_header)
             except ValueError:
                 logger.warning(
-                    "boundary reject invalid content-length path=%s", request.url.path
+                    "boundary reject invalid content-length path=%s",
+                    safe_path_for_log(request.url.path),
                 )
                 return await finish_drain("invalid_content_length", 400)
             if content_length < 0:
                 logger.warning(
-                    "boundary reject negative content-length path=%s", request.url.path
+                    "boundary reject negative content-length path=%s",
+                    safe_path_for_log(request.url.path),
                 )
                 return await finish_drain("invalid_content_length", 400)
             if content_length > effective_max_body_bytes:
@@ -1350,7 +1352,7 @@ async def security_boundary_middleware(request: Request, call_next):
                     "boundary reject oversize request content_length=%s max=%s path=%s",
                     content_length,
                     effective_max_body_bytes,
-                    request.url.path,
+                    safe_path_for_log(request.url.path),
                 )
                 boundary["rejected_reason"] = "request_body_too_large"
                 return finish(
@@ -1393,7 +1395,7 @@ async def security_boundary_middleware(request: Request, call_next):
                     request_size,
                     effective_max_body_bytes,
                     method,
-                    request.url.path,
+                    safe_path_for_log(request.url.path),
                 )
                 return finish(
                     _blocked_response(status_code=413, reason="request_body_too_large")
@@ -1441,7 +1443,7 @@ async def security_boundary_middleware(request: Request, call_next):
                     "boundary reject overlong nonce length=%s max=%s path=%s",
                     len(nonce),
                     _MAX_HMAC_NONCE_CHARS,
-                    request.url.path,
+                    safe_path_for_log(request.url.path),
                 )
                 return finish(
                     _blocked_response(status_code=400, reason="hmac_nonce_too_long")
@@ -1489,7 +1491,7 @@ async def security_boundary_middleware(request: Request, call_next):
                     boundary,
                     source="hmac",
                 )
-            logger.info("boundary hmac verified path=%s", request.url.path)
+            logger.info("boundary hmac verified path=%s", safe_path_for_log(request.url.path))
 
         # ------------------------------------------------------------------
         # Public-surface restrictions for predictable routing tokens and
@@ -1536,7 +1538,7 @@ async def security_boundary_middleware(request: Request, call_next):
                         "boundary reject public numeric token token=%s client=%s path=%s forwarded=%s",
                         token,
                         client_ip,
-                        request.url.path,
+                        safe_path_for_log(request.url.path),
                         bool(forwarded_for),
                     )
                     return await finish_drain(
@@ -1555,7 +1557,7 @@ async def security_boundary_middleware(request: Request, call_next):
                         "boundary reject public passthrough mode token=%s client=%s path=%s forwarded=%s",
                         token[:6] if token else "-",
                         client_ip,
-                        request.url.path,
+                        safe_path_for_log(request.url.path),
                         bool(forwarded_for),
                     )
                     return await finish_drain(
@@ -1567,7 +1569,7 @@ async def security_boundary_middleware(request: Request, call_next):
         try:
             response = await call_next(request)
         except Exception:  # pragma: no cover - fail-safe
-            logger.exception("gateway unhandled exception path=%s", request.url.path)
+            logger.exception("gateway unhandled exception path=%s", safe_path_for_log(request.url.path))
             boundary["rejected_reason"] = "gateway_internal_error"
             return finish(
                 _blocked_response(
@@ -1581,7 +1583,7 @@ async def security_boundary_middleware(request: Request, call_next):
         logger.debug(
             "boundary pass method=%s path=%s auth_verified=%s",
             request.method,
-            request.url.path,
+            safe_path_for_log(request.url.path),
             bool(boundary.get("auth_verified")),
         )
         return finish(response)

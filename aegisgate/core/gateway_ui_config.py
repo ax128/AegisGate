@@ -630,6 +630,20 @@ def _ui_config_payload() -> dict[str, object]:
             item["has_value"] = bool(raw)
             item["masked"] = _mask_secret(raw)
             item["default"] = ""
+        else:
+            from aegisgate.core.ui_safe_values import (
+                URL_FIELDS,
+                safe_ui_url,
+                url_needs_mask,
+            )
+
+            if field_name in URL_FIELDS:
+                item["value"] = safe_ui_url(current_value)
+                item["effective_value"] = item["value"]
+                item["value_masked"] = url_needs_mask(current_value)
+                item["has_value"] = bool(str(current_value or "").strip())
+                if url_needs_mask(default_value):
+                    item["default"] = safe_ui_url(default_value)
         raw_env = env_values.get(str(meta["env"]))
         pending = None
         if raw_env is not None:
@@ -638,12 +652,21 @@ def _ui_config_payload() -> dict[str, object]:
             except ValueError:
                 pending = raw_env
         if item["requires_restart"] and pending is not None:
-            if pending != current_value and not meta.get("sensitive"):
-                # Written to .env but not applied to the running process.
-                item["pending_value"] = pending
-                item["value"] = pending
+                if pending != current_value and not meta.get("sensitive"):
+                    # Written to .env but not applied to the running process.
+                    from aegisgate.core.ui_safe_values import URL_FIELDS, safe_ui_url
+
+                    display_pending = (
+                        safe_ui_url(pending) if field_name in URL_FIELDS else pending
+                    )
+                    item["pending_value"] = display_pending
+                    item["value"] = display_pending
         elif blocked and pending is not None and pending != current_value and not meta.get("sensitive"):
-            item["pending_value"] = pending
+            from aegisgate.core.ui_safe_values import URL_FIELDS, safe_ui_url
+
+            item["pending_value"] = (
+                safe_ui_url(pending) if field_name in URL_FIELDS else pending
+            )
         if source == SOURCE_DEFAULT and "pending_value" not in item:
             item.setdefault("runtime_state", "applied")
         items.append(item)

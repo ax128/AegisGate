@@ -80,10 +80,12 @@ def _new_transaction_id() -> str:
 
 
 def _safe_field_value(field_name: str, value: object, field_map: dict[str, dict[str, object]]) -> object:
+    from aegisgate.core.ui_safe_values import safe_config_display
+
     meta = field_map.get(field_name) or {}
-    if meta.get("sensitive"):
-        return "***" if value not in (None, "") else ""
-    return value
+    return safe_config_display(
+        field_name, value, sensitive=bool(meta.get("sensitive"))
+    )
 
 
 def _coerce_patch(
@@ -107,8 +109,25 @@ def _coerce_patch(
             errors.append({"field": str(field_name), "error": "invalid_field"})
             error_code = error_code or "invalid_field"
             continue
+        from aegisgate.config.settings import settings
+        from aegisgate.core.ui_safe_values import URL_FIELDS, safe_ui_url
+
+        if isinstance(raw_value, dict) and raw_value.get("clear") is True:
+            if str(field_name) not in URL_FIELDS and not meta.get("sensitive"):
+                errors.append({"field": str(field_name), "error": "invalid_field_value"})
+                error_code = error_code or "invalid_field_value"
+                continue
+            env_updates[str(meta["env"])] = ""
+            updated_fields[str(field_name)] = ""
+            continue
         if meta.get("sensitive") and not str(raw_value or "").strip():
             continue
+        if str(field_name) in URL_FIELDS:
+            current = getattr(settings, str(field_name), "")
+            submitted = str(raw_value or "")
+            if not submitted.strip() or submitted == safe_ui_url(current):
+                # Empty or masked display values are not writable; treat as keep.
+                continue
         try:
             coerced = _coerce_config_value(meta, raw_value)
         except InvalidBooleanError:

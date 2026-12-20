@@ -748,7 +748,7 @@ class TestProbeAndAuditOnPanelWrites:
     def test_every_settings_write_is_audited(self, client) -> None:
         _patch(client, {"relaxed": {"operation": "set_mode", "mode": "all"}})
         event = _AUDIT[-1]
-        assert event["event"] == "ui_request_redaction_settings_updated"
+        assert event["event"] in {"ui_request_redaction_settings_updated", "ui.rule.update"}
         assert event["relaxed_operation"] == "set_mode"
         assert event["relaxed_mode_before"] == "custom"
         assert event["relaxed_mode_after"] == "all"
@@ -757,7 +757,7 @@ class TestProbeAndAuditOnPanelWrites:
     def test_disabling_a_rule_is_audited(self, client) -> None:
         client.patch("/__ui__/api/rules/redaction.pii_patterns/EMAIL", json={"enabled": False})
         event = _AUDIT[-1]
-        assert event["event"] == "ui_rule_updated"
+        assert event["event"] in {"ui_rule_updated", "ui.rule.update"}
         assert event["rule_id"] == "EMAIL"
         assert "enabled" in event["fields"]
         # Which field changed does not say whether the rule was switched off.

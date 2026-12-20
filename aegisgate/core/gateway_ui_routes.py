@@ -83,6 +83,8 @@ from aegisgate.util.logger import logger
 from aegisgate.util.masking import mask_for_log
 from aegisgate.util.redaction_whitelist import normalize_whitelist_keys
 from aegisgate.core.audit import write_audit
+from aegisgate.core.ui_safe_values import safe_ui_url
+from aegisgate.util.safe_logging import safe_path_for_log
 import hmac
 
 _WWW_DIR = (Path(__file__).resolve().parents[2] / "www").resolve()
@@ -499,9 +501,18 @@ def register_ui_routes(app: FastAPI) -> None:
         return JSONResponse(content=snapshot())
 
     @app.delete("/__ui__/api/stats")
-    async def local_ui_stats_clear() -> JSONResponse:
+    async def local_ui_stats_clear(request: Request) -> JSONResponse:
         from aegisgate.core.stats import clear
+        from aegisgate.core.ui_control_audit import write_control_audit
+
         clear()
+        write_control_audit(
+            request,
+            event="ui.stats.clear",
+            resource="stats",
+            operation="clear",
+            result="ok",
+        )
         return JSONResponse(content={"ok": True})
 
     def _env_etag() -> str:
@@ -523,7 +534,7 @@ def register_ui_routes(app: FastAPI) -> None:
             "event_schema_version": 1,
             "control_request_id": f"ui-ctrl-{secrets.token_hex(8)}",
             "session_fingerprint": session_fingerprint,
-            "route": str(request.url.path),
+            "route": safe_path_for_log(request.url.path),
             "actor_ip": request.client.host if request.client else "unknown",
             "resource": "config",
             "operation": "validate" if event.endswith("validate") else "update",
@@ -657,61 +668,18 @@ def register_ui_routes(app: FastAPI) -> None:
     # Token management
     # ------------------------------------------------------------------
 
-    @app.get("/__ui__/api/tokens")
-    async def local_ui_tokens_list() -> JSONResponse:
-        raw = gw_tokens_list()
-        items = []
-        for token, m in raw.items():
-            items.append({
-                "token": token,
-                "upstream_base": m.get("upstream_base", ""),
-                "whitelist_keys": m.get("whitelist_key") or [],
-            })
-        return JSONResponse(content={"items": items})
+    def _tokens_etag() -> str:
+        path = Path(settings.gw_tokens_path)
+        if not path.is_absolute():
+            path = Path.cwd() / path
+        return etag_for_file(path)
 
-    @app.post("/__ui__/api/tokens")
-    async def local_ui_tokens_register(request: Request) -> JSONResponse:
-        try:
-            body = await request.json()
-        except Exception:
-            return JSONResponse(status_code=400, content={"error": "invalid_json"})
-        upstream_base = _normalize_input_upstream_base(body.get("upstream_base"))
-        if not upstream_base:
-            return JSONResponse(status_code=400, content={"error": "missing_params", "detail": "upstream_base 为必填"})
-        if _is_forbidden_upstream_base_example(upstream_base):
-            return JSONResponse(status_code=400, content={"error": "example_upstream_forbidden", "detail": "请替换为真实上游地址"})
-        format_error = upstream_base_error(upstream_base)
-        if format_error is not None:
-            return JSONResponse(status_code=400, content={"error": "invalid_upstream_base", "detail": format_error})
-        raw_whitelist = body.get("whitelist_key")
-        whitelist = normalize_whitelist_keys(raw_whitelist) if raw_whitelist is not None else []
-        try:
-            token, already = gw_tokens_register(upstream_base, whitelist_key=whitelist)
-        except ValueError:
-            return JSONResponse(
-                status_code=400,
-                content={"error": "invalid_params", "detail": "参数无效"},
-            )
-        except OSError as exc:
-            logger.warning(
-                "ui token register persistence failed error_type=%s", type(exc).__name__
-            )
-            return JSONResponse(status_code=500, content={"error": "token_persistence_failed"})
-        base_url = _gateway_token_base_url(request, token)
-        return JSONResponse(
-            status_code=200 if already else 201,
-            content={"ok": True, "token": token, "already_registered": already, "base_url": base_url},
-        )
+    async def _update_token_from_body(token: str, body: dict, request: Request) -> JSONResponse:
+        from aegisgate.core.ui_control_audit import token_audit_extra, write_control_audit
 
-    @app.patch("/__ui__/api/tokens/{token}")
-    async def local_ui_tokens_update(token: str, request: Request) -> JSONResponse:
         token = token.strip()
         if not token:
             return JSONResponse(status_code=400, content={"error": "missing_token"})
-        try:
-            body = await request.json()
-        except Exception:
-            return JSONResponse(status_code=400, content={"error": "invalid_json"})
         kwargs: dict = {}
         new_token_val: str | None = None
         if "upstream_base" in body:
@@ -753,11 +721,25 @@ def register_ui_routes(app: FastAPI) -> None:
             return JSONResponse(status_code=500, content={"error": "token_persistence_failed"})
         if not updated:
             return JSONResponse(status_code=404, content={"error": "token_not_found"})
+        write_control_audit(
+            request,
+            event="ui.token.update",
+            resource="token",
+            operation="update",
+            result="ok",
+            old_etag=_tokens_etag(),
+            new_etag=_tokens_etag(),
+            extra=token_audit_extra(active_token),
+        )
         base_url = _gateway_token_base_url(request, active_token)
-        return JSONResponse(content={"ok": True, "token": active_token, "base_url": base_url})
+        return with_etag(
+            JSONResponse(content={"ok": True, "token": active_token, "base_url": base_url}),
+            _tokens_etag(),
+        )
 
-    @app.delete("/__ui__/api/tokens/{token}")
-    async def local_ui_tokens_delete(token: str) -> JSONResponse:
+    async def _delete_token_value(token: str, request: Request) -> JSONResponse:
+        from aegisgate.core.ui_control_audit import token_audit_extra, write_control_audit
+
         token = token.strip()
         if not token:
             return JSONResponse(status_code=400, content={"error": "missing_token"})
@@ -771,8 +753,109 @@ def register_ui_routes(app: FastAPI) -> None:
             )
             return JSONResponse(status_code=500, content={"error": "token_persistence_failed"})
         if removed:
-            return JSONResponse(content={"ok": True})
+            write_control_audit(
+                request,
+                event="ui.token.delete",
+                resource="token",
+                operation="delete",
+                result="ok",
+                extra=token_audit_extra(token),
+            )
+            return with_etag(JSONResponse(content={"ok": True}), _tokens_etag())
         return JSONResponse(status_code=404, content={"error": "token_not_found"})
+
+    @app.get("/__ui__/api/tokens")
+    async def local_ui_tokens_list() -> JSONResponse:
+        raw = gw_tokens_list()
+        items = []
+        for token, m in raw.items():
+            items.append({
+                "token": token,
+                "upstream_base": m.get("upstream_base", ""),
+                "whitelist_keys": m.get("whitelist_key") or [],
+            })
+        return with_etag(JSONResponse(content={"items": items}), _tokens_etag())
+
+    @app.post("/__ui__/api/tokens")
+    async def local_ui_tokens_register(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse(status_code=400, content={"error": "invalid_json"})
+        upstream_base = _normalize_input_upstream_base(body.get("upstream_base"))
+        if not upstream_base:
+            return JSONResponse(status_code=400, content={"error": "missing_params", "detail": "upstream_base 为必填"})
+        if _is_forbidden_upstream_base_example(upstream_base):
+            return JSONResponse(status_code=400, content={"error": "example_upstream_forbidden", "detail": "请替换为真实上游地址"})
+        format_error = upstream_base_error(upstream_base)
+        if format_error is not None:
+            return JSONResponse(status_code=400, content={"error": "invalid_upstream_base", "detail": format_error})
+        raw_whitelist = body.get("whitelist_key")
+        whitelist = normalize_whitelist_keys(raw_whitelist) if raw_whitelist is not None else []
+        try:
+            token, already = gw_tokens_register(upstream_base, whitelist_key=whitelist)
+        except ValueError:
+            return JSONResponse(
+                status_code=400,
+                content={"error": "invalid_params", "detail": "参数无效"},
+            )
+        except OSError as exc:
+            logger.warning(
+                "ui token register persistence failed error_type=%s", type(exc).__name__
+            )
+            return JSONResponse(status_code=500, content={"error": "token_persistence_failed"})
+        from aegisgate.core.ui_control_audit import token_audit_extra, write_control_audit
+
+        write_control_audit(
+            request,
+            event="ui.token.create",
+            resource="token",
+            operation="create",
+            result="ok",
+            extra={**token_audit_extra(token), "already_registered": already},
+        )
+        base_url = _gateway_token_base_url(request, token)
+        return with_etag(
+            JSONResponse(
+                status_code=200 if already else 201,
+                content={"ok": True, "token": token, "already_registered": already, "base_url": base_url},
+            ),
+            _tokens_etag(),
+        )
+
+    @app.patch("/__ui__/api/tokens")
+    async def local_ui_tokens_update_body(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse(status_code=400, content={"error": "invalid_json"})
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"error": "invalid_json"})
+        return await _update_token_from_body(str(body.get("token") or ""), body, request)
+
+    @app.delete("/__ui__/api/tokens")
+    async def local_ui_tokens_delete_body(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse(status_code=400, content={"error": "invalid_json"})
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"error": "invalid_json"})
+        return await _delete_token_value(str(body.get("token") or ""), request)
+
+    @app.patch("/__ui__/api/tokens/{token}")
+    async def local_ui_tokens_update(token: str, request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse(status_code=400, content={"error": "invalid_json"})
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"error": "invalid_json"})
+        return await _update_token_from_body(token, body, request)
+
+    @app.delete("/__ui__/api/tokens/{token}")
+    async def local_ui_tokens_delete(token: str, request: Request) -> JSONResponse:
+        return await _delete_token_value(token, request)
 
     # ------------------------------------------------------------------
     # Upstream reachability probe
@@ -795,12 +878,17 @@ def register_ui_routes(app: FastAPI) -> None:
         if probe_error is not None:
             return probe_error
         hostname = (urlparse(upstream_base).hostname or "").strip().lower().strip(".")
-        write_audit({
-            "event": "ui_upstream_probe",
-            "route": "/__ui__/api/tokens/probe",
-            "actor_ip": actor_ip,
-            "upstream_host": hostname,
-        })
+        from aegisgate.core.ui_control_audit import write_control_audit
+
+        write_control_audit(
+            request,
+            event="ui.upstream.probe",
+            resource="upstream",
+            operation="probe",
+            result="ok",
+            legacy_event="ui_upstream_probe",
+            extra={"upstream_host": hostname},
+        )
         return JSONResponse(content={"ok": True, **await _probe_upstream(upstream_base)})
 
     # ------------------------------------------------------------------
@@ -897,13 +985,20 @@ def register_ui_routes(app: FastAPI) -> None:
         value = _read_key_file(key_type)
         if value is None:
             return JSONResponse(status_code=404, content={"error": "key_not_found"})
-        write_audit({
-            "event": "ui_key_read",
-            "route": f"/__ui__/api/keys/{key_type}",
-            "actor_ip": request.client.host if request.client else "unknown",
-            "key_type": key_type,
-            "key_fingerprint": _key_fingerprint(value),
-        })
+        from aegisgate.core.ui_control_audit import write_control_audit
+
+        write_control_audit(
+            request,
+            event="ui.key.read",
+            resource="key",
+            operation="read",
+            result="ok",
+            legacy_event="ui_key_read",
+            extra={
+                "key_type": key_type,
+                "key_fingerprint": _key_fingerprint(value),
+            },
+        )
         return JSONResponse(
             content={
                 "ok": True,
@@ -914,13 +1009,20 @@ def register_ui_routes(app: FastAPI) -> None:
         )
 
     def _audit_key_rotation(key_type: str, request: Request, new_key: str) -> None:
-        write_audit({
-            "event": "ui_key_rotated",
-            "route": f"/__ui__/api/keys/{key_type}/rotate",
-            "actor_ip": request.client.host if request.client else "unknown",
-            "key_type": key_type,
-            "key_fingerprint": _key_fingerprint(new_key),
-        })
+        from aegisgate.core.ui_control_audit import write_control_audit
+
+        write_control_audit(
+            request,
+            event="ui.key.rotate",
+            resource="key",
+            operation="rotate",
+            result="ok",
+            legacy_event="ui_key_rotated",
+            extra={
+                "key_type": key_type,
+                "key_fingerprint": _key_fingerprint(new_key),
+            },
+        )
 
     def _fernet_rotation_key() -> str | JSONResponse:
         """New Fernet key, or a response that refuses to rotate.
@@ -1375,7 +1477,7 @@ def register_ui_routes(app: FastAPI) -> None:
                 payload={"section": info["id"], "item": new_item},
             )
 
-        result = await _run_rules_write(build, request=request, event="ui_rule_added")
+        result = await _run_rules_write(build, request=request, event="ui.rule.update")
         if isinstance(result, JSONResponse):
             return result
         return with_etag(
@@ -1446,7 +1548,7 @@ def register_ui_routes(app: FastAPI) -> None:
                 payload={"section": info["id"], "item": target},
             )
 
-        result = await _run_rules_write(build, request=request, event="ui_rule_updated")
+        result = await _run_rules_write(build, request=request, event="ui.rule.update")
         if isinstance(result, JSONResponse):
             return result
         return with_etag(
@@ -1514,7 +1616,7 @@ def register_ui_routes(app: FastAPI) -> None:
                 payload={"section": info["id"], "relaxed": relaxed_note},
             )
 
-        result = await _run_rules_write(build, request=request, event="ui_rule_deleted")
+        result = await _run_rules_write(build, request=request, event="ui.rule.update")
         if isinstance(result, JSONResponse):
             return result
         return with_etag(
@@ -1621,7 +1723,7 @@ def register_ui_routes(app: FastAPI) -> None:
                 payload={"action_map": action_map},
             )
 
-        result = await _run_rules_write(build, request=request, event="ui_action_map_updated")
+        result = await _run_rules_write(build, request=request, event="ui.rule.update")
         if isinstance(result, JSONResponse):
             return result
         return with_etag(
@@ -1696,7 +1798,7 @@ def register_ui_routes(app: FastAPI) -> None:
         result = await _run_rules_write(
             build,
             request=request,
-            event="ui_request_redaction_settings_updated",
+            event="ui.rule.update",
             require_if_match=True,
         )
         if isinstance(result, JSONResponse):
@@ -1906,9 +2008,21 @@ def register_ui_routes(app: FastAPI) -> None:
             tmp_path.replace(path)
         except OSError:
             return JSONResponse(status_code=500, content={"error": "write_failed", "detail": "无法写入文件"})
+        from aegisgate.core.ui_control_audit import write_control_audit
+
+        new_etag = etag_for_file(path)
+        write_control_audit(
+            request,
+            event="ui.compose.update",
+            resource="compose",
+            operation="update",
+            result="ok",
+            new_etag=new_etag,
+            extra={"filename": filename},
+        )
         return with_etag(
             JSONResponse(content={"ok": True, "filename": filename, "save_path": str(path)}),
-            etag_for_file(path),
+            new_etag,
         )
 
     # ------------------------------------------------------------------
@@ -2154,13 +2268,18 @@ def register_ui_routes(app: FastAPI) -> None:
             if response is None:
                 raise
             return response
-        write_audit({
-            "event": "ui_forward_create",
-            "route": "/__ui__/api/forwards",
-            "actor_ip": request.client.host if request.client else "unknown",
-            "forward_host": rule.host,
-            **_forward_rule_audit(rule),
-        })
+        from aegisgate.core.ui_control_audit import write_control_audit
+
+        write_control_audit(
+            request,
+            event="ui.forward.create",
+            resource="forward",
+            operation="create",
+            result="ok",
+            legacy_event="ui_forward_create",
+            new_etag=etag,
+            extra={"forward_host": rule.host, **_forward_rule_audit(rule)},
+        )
         return with_etag(
             JSONResponse(status_code=201, content={"ok": True, "host": rule.host}), etag
         )
@@ -2188,15 +2307,23 @@ def register_ui_routes(app: FastAPI) -> None:
             if response is None:
                 raise
             return response
-        write_audit({
-            "event": "ui_forward_update",
-            "route": "/__ui__/api/forwards/{host}",
-            "actor_ip": request.client.host if request.client else "unknown",
-            "forward_host": rule.host,
-            "previous_host": previous_host,
-            **_forward_rule_audit(rule),
-            "previous": _forward_rule_audit(previous) if previous is not None else None,
-        })
+        from aegisgate.core.ui_control_audit import write_control_audit
+
+        write_control_audit(
+            request,
+            event="ui.forward.update",
+            resource="forward",
+            operation="update",
+            result="ok",
+            legacy_event="ui_forward_update",
+            new_etag=etag,
+            extra={
+                "forward_host": rule.host,
+                "previous_host": previous_host,
+                **_forward_rule_audit(rule),
+                "previous": _forward_rule_audit(previous) if previous is not None else None,
+            },
+        )
         return with_etag(JSONResponse(content={"ok": True, "host": rule.host}), etag)
 
     @app.delete("/__ui__/api/forwards/{host}")
@@ -2213,13 +2340,20 @@ def register_ui_routes(app: FastAPI) -> None:
             return response
         if not removed:
             return JSONResponse(status_code=404, content={"error": "forward_not_found"})
-        write_audit({
-            "event": "ui_forward_delete",
-            "route": "/__ui__/api/forwards/{host}",
-            "actor_ip": request.client.host if request.client else "unknown",
-            "forward_host": gw_forwards.route_host(host),
-            "previous": _forward_rule_audit(previous) if previous is not None else None,
-        })
+        from aegisgate.core.ui_control_audit import write_control_audit
+
+        write_control_audit(
+            request,
+            event="ui.forward.delete",
+            resource="forward",
+            operation="delete",
+            result="ok",
+            legacy_event="ui_forward_delete",
+            extra={
+                "forward_host": gw_forwards.route_host(host),
+                "previous": _forward_rule_audit(previous) if previous is not None else None,
+            },
+        )
         return with_etag(JSONResponse(content={"ok": True}), _forwards_etag())
 
     @app.post("/__ui__/api/forwards/probe")
@@ -2238,12 +2372,17 @@ def register_ui_routes(app: FastAPI) -> None:
         if probe_error is not None:
             return probe_error
         hostname = (urlparse(upstream_base).hostname or "").strip().lower().strip(".")
-        write_audit({
-            "event": "ui_forward_probe",
-            "route": "/__ui__/api/forwards/probe",
-            "actor_ip": actor_ip,
-            "upstream_host": hostname,
-        })
+        from aegisgate.core.ui_control_audit import write_control_audit
+
+        write_control_audit(
+            request,
+            event="ui.forward.probe",
+            resource="forward",
+            operation="probe",
+            result="ok",
+            legacy_event="ui_forward_probe",
+            extra={"upstream_host": hostname},
+        )
         return JSONResponse(content={"ok": True, **await _probe_upstream(upstream_base)})
 
     # ------------------------------------------------------------------
@@ -2252,11 +2391,16 @@ def register_ui_routes(app: FastAPI) -> None:
 
     @app.post("/__ui__/api/restart")
     async def local_ui_restart(request: Request) -> JSONResponse:
-        write_audit({
-            "event": "ui_restart_requested",
-            "route": "/__ui__/api/restart",
-            "actor_ip": request.client.host if request.client else "unknown",
-        })
+        from aegisgate.core.ui_control_audit import write_control_audit
+
+        write_control_audit(
+            request,
+            event="ui.restart.request",
+            resource="gateway",
+            operation="restart",
+            result="ok",
+            legacy_event="ui_restart_requested",
+        )
         async def _do_restart() -> None:
             await asyncio.sleep(1.5)
             os.kill(os.getpid(), signal.SIGTERM)
@@ -2281,7 +2425,7 @@ def _ui_bootstrap_payload(request: Request | None = None) -> dict[str, object]:
         "status": "running",
         "uptime_seconds": int(time.time() - _get_boot_time()),
         "server": {"host": settings.host, "port": settings.port},
-        "upstream_base_url": (settings.upstream_base_url or "").strip(),
+        "upstream_base_url": safe_ui_url((settings.upstream_base_url or "").strip()),
         "security": {
             "level": settings.security_level,
             "strict_command_block": settings.strict_command_block_enabled,
