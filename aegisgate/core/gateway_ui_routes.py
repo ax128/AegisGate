@@ -892,13 +892,17 @@ def register_ui_routes(app: FastAPI) -> None:
         if probe_error is not None:
             return probe_error
         hostname = (urlparse(upstream_base).hostname or "").strip().lower().strip(".")
-        write_audit({
-            "event": "ui.upstream.probe",
-            "legacy_event": "ui_upstream_probe",
-            "route": "/__ui__/api/tokens/probe",
-            "actor_ip": actor_ip,
-            "upstream_host": hostname,
-        })
+        from aegisgate.core.ui_control_audit import write_control_audit
+
+        write_control_audit(
+            request,
+            event="ui.upstream.probe",
+            resource="upstream",
+            operation="probe",
+            result="ok",
+            legacy_event="ui_upstream_probe",
+            extra={"upstream_host": hostname},
+        )
         return JSONResponse(content={"ok": True, **await _probe_upstream(upstream_base)})
 
     # ------------------------------------------------------------------
@@ -995,14 +999,20 @@ def register_ui_routes(app: FastAPI) -> None:
         value = _read_key_file(key_type)
         if value is None:
             return JSONResponse(status_code=404, content={"error": "key_not_found"})
-        write_audit({
-            "event": "ui.key.read",
-            "legacy_event": "ui_key_read",
-            "route": f"/__ui__/api/keys/{key_type}",
-            "actor_ip": request.client.host if request.client else "unknown",
-            "key_type": key_type,
-            "key_fingerprint": _key_fingerprint(value),
-        })
+        from aegisgate.core.ui_control_audit import write_control_audit
+
+        write_control_audit(
+            request,
+            event="ui.key.read",
+            resource="key",
+            operation="read",
+            result="ok",
+            legacy_event="ui_key_read",
+            extra={
+                "key_type": key_type,
+                "key_fingerprint": _key_fingerprint(value),
+            },
+        )
         return JSONResponse(
             content={
                 "ok": True,
@@ -1013,14 +1023,20 @@ def register_ui_routes(app: FastAPI) -> None:
         )
 
     def _audit_key_rotation(key_type: str, request: Request, new_key: str) -> None:
-        write_audit({
-            "event": "ui.key.rotate",
-            "legacy_event": "ui_key_rotated",
-            "route": f"/__ui__/api/keys/{key_type}/rotate",
-            "actor_ip": request.client.host if request.client else "unknown",
-            "key_type": key_type,
-            "key_fingerprint": _key_fingerprint(new_key),
-        })
+        from aegisgate.core.ui_control_audit import write_control_audit
+
+        write_control_audit(
+            request,
+            event="ui.key.rotate",
+            resource="key",
+            operation="rotate",
+            result="ok",
+            legacy_event="ui_key_rotated",
+            extra={
+                "key_type": key_type,
+                "key_fingerprint": _key_fingerprint(new_key),
+            },
+        )
 
     def _fernet_rotation_key() -> str | JSONResponse:
         """New Fernet key, or a response that refuses to rotate.
@@ -2266,14 +2282,18 @@ def register_ui_routes(app: FastAPI) -> None:
             if response is None:
                 raise
             return response
-        write_audit({
-            "event": "ui.forward.create",
-            "legacy_event": "ui_forward_create",
-            "route": "/__ui__/api/forwards",
-            "actor_ip": request.client.host if request.client else "unknown",
-            "forward_host": rule.host,
-            **_forward_rule_audit(rule),
-        })
+        from aegisgate.core.ui_control_audit import write_control_audit
+
+        write_control_audit(
+            request,
+            event="ui.forward.create",
+            resource="forward",
+            operation="create",
+            result="ok",
+            legacy_event="ui_forward_create",
+            new_etag=etag,
+            extra={"forward_host": rule.host, **_forward_rule_audit(rule)},
+        )
         return with_etag(
             JSONResponse(status_code=201, content={"ok": True, "host": rule.host}), etag
         )
@@ -2301,16 +2321,23 @@ def register_ui_routes(app: FastAPI) -> None:
             if response is None:
                 raise
             return response
-        write_audit({
-            "event": "ui.forward.update",
-            "legacy_event": "ui_forward_update",
-            "route": "/__ui__/api/forwards/{host}",
-            "actor_ip": request.client.host if request.client else "unknown",
-            "forward_host": rule.host,
-            "previous_host": previous_host,
-            **_forward_rule_audit(rule),
-            "previous": _forward_rule_audit(previous) if previous is not None else None,
-        })
+        from aegisgate.core.ui_control_audit import write_control_audit
+
+        write_control_audit(
+            request,
+            event="ui.forward.update",
+            resource="forward",
+            operation="update",
+            result="ok",
+            legacy_event="ui_forward_update",
+            new_etag=etag,
+            extra={
+                "forward_host": rule.host,
+                "previous_host": previous_host,
+                **_forward_rule_audit(rule),
+                "previous": _forward_rule_audit(previous) if previous is not None else None,
+            },
+        )
         return with_etag(JSONResponse(content={"ok": True, "host": rule.host}), etag)
 
     @app.delete("/__ui__/api/forwards/{host}")
@@ -2327,14 +2354,20 @@ def register_ui_routes(app: FastAPI) -> None:
             return response
         if not removed:
             return JSONResponse(status_code=404, content={"error": "forward_not_found"})
-        write_audit({
-            "event": "ui.forward.delete",
-            "legacy_event": "ui_forward_delete",
-            "route": "/__ui__/api/forwards/{host}",
-            "actor_ip": request.client.host if request.client else "unknown",
-            "forward_host": gw_forwards.route_host(host),
-            "previous": _forward_rule_audit(previous) if previous is not None else None,
-        })
+        from aegisgate.core.ui_control_audit import write_control_audit
+
+        write_control_audit(
+            request,
+            event="ui.forward.delete",
+            resource="forward",
+            operation="delete",
+            result="ok",
+            legacy_event="ui_forward_delete",
+            extra={
+                "forward_host": gw_forwards.route_host(host),
+                "previous": _forward_rule_audit(previous) if previous is not None else None,
+            },
+        )
         return with_etag(JSONResponse(content={"ok": True}), _forwards_etag())
 
     @app.post("/__ui__/api/forwards/probe")
@@ -2353,13 +2386,17 @@ def register_ui_routes(app: FastAPI) -> None:
         if probe_error is not None:
             return probe_error
         hostname = (urlparse(upstream_base).hostname or "").strip().lower().strip(".")
-        write_audit({
-            "event": "ui.forward.probe",
-            "legacy_event": "ui_forward_probe",
-            "route": "/__ui__/api/forwards/probe",
-            "actor_ip": actor_ip,
-            "upstream_host": hostname,
-        })
+        from aegisgate.core.ui_control_audit import write_control_audit
+
+        write_control_audit(
+            request,
+            event="ui.forward.probe",
+            resource="forward",
+            operation="probe",
+            result="ok",
+            legacy_event="ui_forward_probe",
+            extra={"upstream_host": hostname},
+        )
         return JSONResponse(content={"ok": True, **await _probe_upstream(upstream_base)})
 
     # ------------------------------------------------------------------
@@ -2368,12 +2405,16 @@ def register_ui_routes(app: FastAPI) -> None:
 
     @app.post("/__ui__/api/restart")
     async def local_ui_restart(request: Request) -> JSONResponse:
-        write_audit({
-            "event": "ui.restart.request",
-            "legacy_event": "ui_restart_requested",
-            "route": "/__ui__/api/restart",
-            "actor_ip": request.client.host if request.client else "unknown",
-        })
+        from aegisgate.core.ui_control_audit import write_control_audit
+
+        write_control_audit(
+            request,
+            event="ui.restart.request",
+            resource="gateway",
+            operation="restart",
+            result="ok",
+            legacy_event="ui_restart_requested",
+        )
         async def _do_restart() -> None:
             await asyncio.sleep(1.5)
             os.kill(os.getpid(), signal.SIGTERM)
