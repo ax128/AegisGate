@@ -30,6 +30,7 @@ from __future__ import annotations
 import copy
 import os
 import re
+import secrets
 import stat
 import tempfile
 import threading
@@ -765,6 +766,8 @@ def write_rules_file(
             write_audit({
                 "event": event,
                 "legacy_event": _legacy_rule_event(change.audit),
+                "event_schema_version": 1,
+                "control_request_id": f"ui-ctrl-{secrets.token_hex(8)}",
                 "resource": "rule",
                 "operation": str((change.audit or {}).get("operation") or "update"),
                 "actor_ip": actor,
@@ -786,6 +789,8 @@ def write_rules_file(
         base_audit = {
             "event": event,
             "legacy_event": _legacy_rule_event(change.audit),
+            "event_schema_version": 1,
+            "control_request_id": f"ui-ctrl-{secrets.token_hex(8)}",
             "resource": "rule",
             "operation": str((change.audit or {}).get("operation") or "update"),
             "actor_ip": actor,

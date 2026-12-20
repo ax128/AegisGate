@@ -69,6 +69,8 @@ def test_summary_marks_p95_as_bucket_estimate(collector: StatsCollector) -> None
     assert collector.summary("1h")["requests"] == 1
     series = collector.series("1h", "1h")
     assert all(str(item.get("hour") or "") >= "2000-01-01T00" for item in series["items"])
+    assert sum(int(item.get("requests") or 0) for item in series["items"]) == 1
+    assert all("disposition" in item for item in series["items"])
 
 
 def test_closed_disposition_keeps_sanitize_and_review(collector: StatsCollector) -> None:
@@ -94,6 +96,39 @@ def test_token_route_labels_stay_closed() -> None:
     assert _observability_route_label("/v2/__gw__/t/secret/proxy") == "token_v2"
     assert route_group_for_label("token_v1") == "v1_generic"
     assert route_group_for_label("token_v2") == "v2"
+
+
+def test_closed_stats_wait_until_stream_body_finishes() -> None:
+    import asyncio
+
+    from fastapi.responses import StreamingResponse
+
+    from aegisgate.core.gateway import _defer_closed_stats
+    from aegisgate.core.stats import remember_closed_disposition_value, snapshot
+
+    before = int(snapshot()["closed"]["requests"])
+
+    async def _body():
+        remember_closed_disposition_value("sanitize")
+        yield b"ok"
+
+    response = StreamingResponse(_body())
+    wrapped = _defer_closed_stats(
+        response,
+        route_label="v1_chat_completions",
+        started_at=0.0,
+        reject_reason=None,
+    )
+    assert int(snapshot()["closed"]["requests"]) == before
+
+    async def _consume() -> None:
+        async for _chunk in wrapped.body_iterator:
+            pass
+
+    asyncio.run(_consume())
+    closed = snapshot()["closed"]
+    assert int(closed["requests"]) == before + 1
+    assert int(closed["disposition"].get("sanitize") or 0) >= 1
 
 
 def test_observability_api_rejects_unknown_window() -> None:

@@ -65,9 +65,6 @@ def collect_readiness_snapshot(*, ready: bool, hot_reloader: object | None) -> d
             "snapshot_id": f"ready-{time.time_ns()}",
             "http_status": 503,
             "status": "starting",
-            "checks": {},
-            "degraded_checks": [],
-            "audit": {},
             **identity,
         }
 
