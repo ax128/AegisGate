@@ -393,6 +393,15 @@
           <!-- Config panels (generated from /__ui__/api/config) -->
           <p id="config-dir-note" class="config-legend" hidden></p>
           <div id="config-panels"></div>
+          <section id="config-history" class="panel">
+            <div class="panel-head">
+              <div class="panel-head-info">
+                <h2>配置历史</h2>
+                <p class="panel-desc">只显示字段名、来源和状态。回滚会重新校验来源冲突和启动项，失败时保留当前配置。</p>
+              </div>
+            </div>
+            <div id="config-history-list" class="config-legend">尚未加载。</div>
+          </section>
 
           <!-- Security Rules -->
           <!-- Request-side redaction: read-only in this release -->

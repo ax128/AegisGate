@@ -1134,7 +1134,73 @@ function renderRuntimeOverview(overview) {
 async function loadConfigPanels() {
   const configData = await fetchJson("/__ui__/api/config", { resource: "config" });
   renderConfig(configData);
+  await loadConfigHistory();
 }
+
+async function loadConfigHistory() {
+  const host = document.getElementById("config-history-list");
+  if (!host) return;
+  try {
+    const data = await fetchJson("/__ui__/api/config/history");
+    const items = Array.isArray(data.items) ? data.items : [];
+    if (!items.length) {
+      host.textContent = "暂无配置历史。";
+      return;
+    }
+    host.innerHTML = items
+      .map((item) => {
+        const fields = (item.fields || []).map((field) => field.field).join("、") || "无字段摘要";
+        return (
+          `<div class="config-history-item">` +
+          `<strong>${escapeHtml(item.ts || "")}</strong> · ${escapeHtml(item.status || "")}` +
+          ` · ${escapeHtml(fields)}` +
+          ` <button type="button" class="btn-sm-ghost" data-rollback-version="${escapeHtml(item.version || "")}" data-rollback-fields="${escapeHtml(fields)}">回滚到此次变更前</button>` +
+          `</div>`
+        );
+      })
+      .join("");
+  } catch (error) {
+    host.textContent = describeWriteError(error, "配置历史加载失败");
+  }
+}
+
+document.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-rollback-version]");
+  if (!button) return;
+  const version = button.dataset.rollbackVersion;
+  const fields = button.dataset.rollbackFields || "无字段摘要";
+  const ok = await AegisUI.confirm({
+    title: "确认回滚配置",
+    message: "将恢复该次变更前的配置文件，并重新执行来源冲突和启动项校验。敏感值不会回显。",
+    detail: `版本 ${version}；变更字段：${fields}`,
+    confirmLabel: "回滚",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    const data = await fetchJson("/__ui__/api/config/rollback", {
+      method: "POST",
+      resource: "config",
+      headers: {
+        "Content-Type": "application/json",
+        "x-aegis-ui-csrf": uiCsrfToken,
+      },
+      body: JSON.stringify({ version }),
+    });
+    if (data.status === "pending_restart") {
+      AegisUI.toast("已回滚到磁盘，其中部分字段需重启后生效", "warn", { timeout: 8000 });
+    } else {
+      AegisUI.toast("配置已回滚", "ok");
+    }
+    await loadConfigPanels();
+  } catch (error) {
+    if (error.payload && error.payload.status === "degraded") {
+      AegisUI.toast(`回滚未能确认恢复，transaction_id=${error.payload.transaction_id || version}`, "warn", { timeout: 10000 });
+      return;
+    }
+    AegisUI.toast(describeWriteError(error, "回滚失败"), "err");
+  }
+});
 
 // Overview status plus the config payload. The payload is one request and it
 // builds the sidebar entries the overview's field links point at, so the first

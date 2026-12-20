@@ -86,6 +86,7 @@ docker compose exec aegisgate cat config/aegis_gateway.key
 - 登录后应调用 `GET /__ui__/api/bootstrap`，从返回的 `ui.csrf_token` 读取当前会话的 CSRF token
 - 运行态概览：`GET /__ui__/api/overview`，与 `/ready` 共用同一套检查快照，只返回安全摘要
 - 低基数统计：`GET /__ui__/api/observability/summary|timeseries|facets?window=15m|1h|24h|7d`
+- 配置历史：`GET /__ui__/api/config/history`；回滚：`POST /__ui__/api/config/rollback`，必须带具体 `If-Match`
 - 对 `__ui__/api/*` 的非只读请求（除 `POST /__ui__/api/login` 外的 `POST`/`PUT`/`PATCH`/`DELETE` 等），都必须携带请求头 `x-aegis-ui-csrf: <token>`
 - 只读接口（`GET` / `HEAD` / `OPTIONS`）不需要这个 Header
 

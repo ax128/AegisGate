@@ -665,6 +665,36 @@ def register_ui_routes(app: FastAPI) -> None:
         _config_audit(request, "ui.config.update", result)
         return _transaction_response(result)
 
+    @app.get("/__ui__/api/config/history")
+    async def local_ui_config_history() -> JSONResponse:
+        from aegisgate.core.config_history import list_history
+
+        return JSONResponse(content={"items": list_history()})
+
+    @app.post("/__ui__/api/config/rollback")
+    async def local_ui_config_rollback(request: Request) -> JSONResponse:
+        from aegisgate.core.config_history import rollback_to_version
+        from aegisgate.core.ui_control_audit import write_control_audit
+        from aegisgate.core.ui_etag import if_match_header
+
+        body = await _read_config_body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        version = str(body.get("version") or "").strip()
+        if not version:
+            return JSONResponse(status_code=400, content={"error": "missing_version"})
+        result = rollback_to_version(version, if_match=if_match_header(request))
+        write_control_audit(
+            request,
+            event="ui.config.rollback",
+            resource="config",
+            operation="rollback",
+            result=str(result.get("status") or "unknown"),
+            extra={"version": version, "changed_fields": result.get("changed_fields") or []},
+        )
+        status = int(result.pop("http_status", 500))
+        return JSONResponse(status_code=status, content=result)
+
     @app.post("/__ui__/api/config")
     async def local_ui_update_config(request: Request) -> JSONResponse:
         from aegisgate.core.config_transaction import run_config_transaction
