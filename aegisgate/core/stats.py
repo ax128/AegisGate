@@ -528,13 +528,46 @@ class StatsCollector:
         if bucket not in {"1h", "1d"}:
             raise ValueError("invalid_bucket")
         cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
-        snap = self.snapshot()
+        cutoff_key = _hour_key(cutoff)
+        hourly_items: list[dict[str, Any]] = []
+        with self._lock:
+            for hour_key, closed in sorted(self._closed_hourly.items()):
+                if hour_key < cutoff_key:
+                    continue
+                hourly_items.append(
+                    {
+                        "hour": hour_key,
+                        "requests": int(closed.get("requests") or 0),
+                        "route_group": dict(closed.get("route_group") or {}),
+                        "status_class": dict(closed.get("status_class") or {}),
+                        "disposition": dict(closed.get("disposition") or {}),
+                        "error_code": dict(closed.get("error_code") or {}),
+                    }
+                )
         if bucket == "1h":
-            cutoff_key = _hour_key(cutoff)
-            items = [row for row in snap["hourly"] if str(row.get("hour") or "") >= cutoff_key]
+            items = hourly_items
         else:
-            cutoff_day = cutoff.strftime("%Y-%m-%d")
-            items = [row for row in snap["daily"] if str(row.get("date") or "") >= cutoff_day]
+            daily: dict[str, dict[str, Any]] = {}
+            for row in hourly_items:
+                day = str(row.get("hour") or "")[:10]
+                bucket_row = daily.setdefault(
+                    day,
+                    {
+                        "date": day,
+                        "requests": 0,
+                        "route_group": {},
+                        "status_class": {},
+                        "disposition": {},
+                        "error_code": {},
+                    },
+                )
+                bucket_row["requests"] += int(row.get("requests") or 0)
+                for dimension in ("route_group", "status_class", "disposition", "error_code"):
+                    for name, value in (row.get(dimension) or {}).items():
+                        bucket_row[dimension][name] = int(
+                            bucket_row[dimension].get(name, 0)
+                        ) + int(value)
+            items = [daily[key] for key in sorted(daily)]
         if len(items) > 168:
             items = items[-168:]
         return {
@@ -565,6 +598,11 @@ def _resolve_action(ctx: RequestContext) -> str:
 
 def remember_closed_disposition(ctx: RequestContext) -> None:
     _CLOSED_DISPOSITION.set(_resolve_action(ctx))
+
+
+def remember_closed_disposition_value(disposition: str) -> None:
+    if disposition in DISPOSITIONS:
+        _CLOSED_DISPOSITION.set(disposition)
 
 
 def take_closed_disposition() -> str | None:
