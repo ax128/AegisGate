@@ -329,26 +329,26 @@ class TestConsoleMarkup:
         assert 'id="forward-filter-list"' in html
 
     def test_panel_uses_the_forwards_api(self) -> None:
-        js = _APP_JS.read_text(encoding="utf-8")
+        js = "\n".join((_APP_JS.parent / name).read_text(encoding="utf-8") for name in ("app.js", "config.js", "overview.js", "observability.js", "rules.js", "resources.js", "boot.js"))
         assert '"/__ui__/api/forwards"' in js
         assert "/__ui__/api/forwards/probe" in js
         assert "resource: \"forwards\"" in js
 
     def test_baseline_off_needs_a_second_confirmation(self) -> None:
-        js = _APP_JS.read_text(encoding="utf-8")
+        js = "\n".join((_APP_JS.parent / name).read_text(encoding="utf-8") for name in ("app.js", "config.js", "overview.js", "observability.js", "rules.js", "resources.js", "boot.js"))
         assert "FORWARD_BASELINE_FILTERS" in js
         assert "确认关闭基线脱敏" in js
         assert "原文直达上游" in js
 
     def test_public_gate_locks_only_the_off_choice(self) -> None:
-        js = _APP_JS.read_text(encoding="utf-8")
+        js = "\n".join((_APP_JS.parent / name).read_text(encoding="utf-8") for name in ("app.js", "config.js", "overview.js", "observability.js", "rules.js", "resources.js", "boot.js"))
         body = js.split("function renderForwardFilters", 1)[1].split("\nfunction ", 1)[0]
         # Disabling the whole select dropped an explicit "on" from the saved rule.
         assert '${offLocked ? "disabled" : ""}>关</option>' in body
         assert 'data-filter="${escapeHtml(name)}" ${' not in body
 
     def test_filter_choices_are_tri_state(self) -> None:
-        js = _APP_JS.read_text(encoding="utf-8")
+        js = "\n".join((_APP_JS.parent / name).read_text(encoding="utf-8") for name in ("app.js", "config.js", "overview.js", "observability.js", "rules.js", "resources.js", "boot.js"))
         # "follow policy" must stay expressible, otherwise every save would
         # override all 13 filters and the config's "missing key = no override"
         # semantics would be unreachable from the console.
@@ -357,7 +357,7 @@ class TestConsoleMarkup:
 
     def test_master_switch_off_is_shown(self) -> None:
         html = _INDEX.read_text(encoding="utf-8")
-        js = _APP_JS.read_text(encoding="utf-8")
+        js = "\n".join((_APP_JS.parent / name).read_text(encoding="utf-8") for name in ("app.js", "config.js", "overview.js", "observability.js", "rules.js", "resources.js", "boot.js"))
         # Rules saved while AEGIS_ENABLE_GATEWAY_FORWARD=false do nothing; the
         # panel has to say so instead of listing them as "启用".
         assert 'id="forward-disabled-alert"' in html

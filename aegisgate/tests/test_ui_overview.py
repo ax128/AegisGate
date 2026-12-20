@@ -66,7 +66,7 @@ def test_overview_route_requires_ui_session(monkeypatch) -> None:
 def test_overview_frontend_reads_runtime_endpoint() -> None:
     from pathlib import Path
 
-    source = (Path(__file__).resolve().parents[2] / "www" / "assets" / "app.js").read_text(
+    source = (Path(__file__).resolve().parents[2] / "www" / "assets" / "overview.js").read_text(
         encoding="utf-8"
     )
     html = (Path(__file__).resolve().parents[2] / "www" / "index.html").read_text(

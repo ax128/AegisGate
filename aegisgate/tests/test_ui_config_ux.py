@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-_APP = Path(__file__).resolve().parents[2] / "www" / "assets" / "app.js"
+_APP = Path(__file__).resolve().parents[2] / "www" / "assets" / "config.js"
 
 
 def test_config_ux_hooks_are_present() -> None:

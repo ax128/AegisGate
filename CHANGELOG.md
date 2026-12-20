@@ -9,6 +9,12 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 
 ## [Unreleased]
 
+### Changed（前端拆分）
+
+- 将控制台脚本按边界拆成 `config.js`、`overview.js`、`observability.js`、`rules.js`、`resources.js`，公共 `fetchJson` / CSRF / ETag 仍留在 `app.js`。
+- 只读角色仅完成评估，见 `WEBUI-ROLE-EVALUATION.md`，未实现 RBAC。
+- 上游统计窗口和回滚字段摘要已分别落到 `observability.js` 与 `overview.js`。
+
 ### Added（审计工作台）
 
 - 审计列表和导出支持精确 `request_id` 与事件前缀筛选；新增 facets 与 request timeline，并在工作台展示。timeline 同时匹配业务 `request_id` 与控制面 `control_request_id`。

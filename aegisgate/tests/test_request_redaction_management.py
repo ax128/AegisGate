@@ -697,7 +697,7 @@ class TestDeleteSettlesRelaxedMembership:
     ) -> None:
         """The server refuses this without confirm_empty; a caller that supplies
         it unprompted turns that question into a formality."""
-        js = _APP_JS.read_text(encoding="utf-8")
+        js = "\n".join((_APP_JS.parent / name).read_text(encoding="utf-8") for name in ("app.js", "config.js", "overview.js", "observability.js", "rules.js", "resources.js", "boot.js"))
         block = js[js.index("async function rrDeleteRule") : js.index("function rrRender")]
         empties = block.index("relaxed_removal_empties_list")
         assert "AegisUI.confirm" in block[empties : block.index('params.set("confirm_empty"')]
