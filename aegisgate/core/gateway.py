@@ -326,12 +326,52 @@ def _observe_response(
         reject_reason=reject_reason,
         span=span,
     )
-    _observe_closed_stats(
+    # BaseHTTPMiddleware returns at response.start. Streaming handlers write the
+    # real disposition only when the body generator finishes, so closed stats
+    # must wait until the body iterator is exhausted.
+    return _defer_closed_stats(
+        response,
         route_label=route_label,
         started_at=started_at,
-        status_code=response.status_code,
         reject_reason=reject_reason,
     )
+
+
+def _defer_closed_stats(
+    response: Response,
+    *,
+    route_label: str,
+    started_at: float,
+    reject_reason: str | None,
+) -> Response:
+    iterator = getattr(response, "body_iterator", None)
+    if iterator is None:
+        _observe_closed_stats(
+            route_label=route_label,
+            started_at=started_at,
+            status_code=response.status_code,
+            reject_reason=reject_reason,
+        )
+        return response
+
+    observed = False
+
+    async def _complete_after_body():
+        nonlocal observed
+        try:
+            async for chunk in iterator:
+                yield chunk
+        finally:
+            if not observed:
+                observed = True
+                _observe_closed_stats(
+                    route_label=route_label,
+                    started_at=started_at,
+                    status_code=response.status_code,
+                    reject_reason=reject_reason,
+                )
+
+    response.body_iterator = _complete_after_body()
     return response
 
 
@@ -739,6 +779,12 @@ class GWTokenRewriteMiddleware:
                                 reject_reason="port_not_allowed",
                                 span=span,
                             )
+                            _observe_closed_stats(
+                                route_label=route_label,
+                                started_at=started_at,
+                                status_code=response.status_code,
+                                reject_reason="port_not_allowed",
+                            )
                             await response(scope, receive, send)
                             return
                     if port not in _allowed_ports:
@@ -761,6 +807,12 @@ class GWTokenRewriteMiddleware:
                                 status_code=response.status_code,
                                 reject_reason="port_not_allowed",
                                 span=span,
+                            )
+                            _observe_closed_stats(
+                                route_label=route_label,
+                                started_at=started_at,
+                                status_code=response.status_code,
+                                reject_reason="port_not_allowed",
                             )
                             await response(scope, receive, send)
                             return
@@ -798,6 +850,12 @@ class GWTokenRewriteMiddleware:
                                     status_code=response.status_code,
                                     reject_reason="invalid_filter_mode",
                                     span=span,
+                                )
+                                _observe_closed_stats(
+                                    route_label=route_label,
+                                    started_at=started_at,
+                                    status_code=response.status_code,
+                                    reject_reason="invalid_filter_mode",
                                 )
                                 await response(scope, receive, send)
                                 return
@@ -838,6 +896,12 @@ class GWTokenRewriteMiddleware:
                     status_code=response.status_code,
                     reject_reason="invalid_path",
                     span=span,
+                )
+                _observe_closed_stats(
+                    route_label=route_label,
+                    started_at=started_at,
+                    status_code=response.status_code,
+                    reject_reason="invalid_path",
                 )
                 await response(scope, receive, send)
                 return
@@ -881,6 +945,12 @@ class GWTokenRewriteMiddleware:
                     status_code=response.status_code,
                     reject_reason="missing_upstream",
                     span=span,
+                )
+                _observe_closed_stats(
+                    route_label=route_label,
+                    started_at=started_at,
+                    status_code=response.status_code,
+                    reject_reason="missing_upstream",
                 )
                 await response(scope, receive, send)
                 return

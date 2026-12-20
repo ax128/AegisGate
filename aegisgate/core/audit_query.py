@@ -43,6 +43,7 @@ class AuditFilter:
     tag: str = ""
     event: str = ""
     request_id: str = ""
+    match_control_request_id: bool = False
     text: str = ""
 
     def is_empty(self) -> bool:
@@ -56,6 +57,7 @@ class AuditFilter:
                 self.tag,
                 self.event,
                 self.request_id,
+                self.match_control_request_id,
                 self.text,
             )
         )
@@ -135,8 +137,13 @@ def public_audit_record(record: dict[str, Any]) -> dict[str, Any]:
 
 def matches(record: dict[str, Any], criteria: AuditFilter, raw_line: str) -> bool:
     """Return whether *record* satisfies every set field of *criteria*."""
-    if criteria.request_id and str(record.get("request_id", "")) != criteria.request_id:
-        return False
+    if criteria.request_id:
+        request_id = str(record.get("request_id", ""))
+        control_request_id = str(record.get("control_request_id", ""))
+        if request_id != criteria.request_id and not (
+            criteria.match_control_request_id and control_request_id == criteria.request_id
+        ):
+            return False
 
     if criteria.since or criteria.until:
         stamp = _record_time(record)

@@ -1471,6 +1471,12 @@ async def _proxy_v2_streaming(
             if is_sse and not saw_non_done_protocol and not saw_done:
                 inject_done = True
             await exit_stack.aclose()
+            _remember_v2_closed_disposition(
+                status_code=upstream_response.status_code,
+                sanitized=redaction_count > 0
+                or bool(sanitized_stream_matches)
+                or response_headers.get("x-aegis-v2-response-sanitized") == "true",
+            )
         if exact_decoder is not None:
             decoded_tail = exact_decoder.decode(b"", final=True)
             if decoded_tail:
@@ -1571,9 +1577,35 @@ def _log_v2_request_if_debug(request: Request, body: bytes) -> None:
         offset += _DEBUG_REQUEST_BODY_MAX_CHARS
 
 
+def _remember_v2_closed_disposition(*, status_code: int, sanitized: bool) -> None:
+    from aegisgate.core.stats import remember_closed_disposition_value
+
+    if status_code >= 400:
+        remember_closed_disposition_value("block")
+    elif sanitized:
+        remember_closed_disposition_value("sanitize")
+    else:
+        remember_closed_disposition_value("allow")
+
+
 @router.api_route("/v2", methods=list(_ALL_METHODS))
 @router.api_route("/v2/{proxy_path:path}", methods=list(_ALL_METHODS))
 async def proxy_v2(request: Request, proxy_path: str = "") -> Response:
+    response = await _proxy_v2(request, proxy_path)
+    if isinstance(response, StreamingResponse):
+        return response
+    sanitized = (
+        response.headers.get("x-aegis-v2-request-redacted") == "true"
+        or response.headers.get("x-aegis-v2-response-sanitized") == "true"
+    )
+    _remember_v2_closed_disposition(
+        status_code=int(response.status_code),
+        sanitized=sanitized,
+    )
+    return response
+
+
+async def _proxy_v2(request: Request, proxy_path: str = "") -> Response:
     del proxy_path
 
     target, err = await _extract_target_url(request)

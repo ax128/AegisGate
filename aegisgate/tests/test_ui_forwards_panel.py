@@ -32,6 +32,10 @@ def ctx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     )
     audits: list[dict] = []
     monkeypatch.setattr(gateway_ui_routes, "write_audit", lambda payload: audits.append(payload))
+    monkeypatch.setattr(
+        "aegisgate.core.ui_control_audit.write_audit",
+        lambda payload: audits.append(payload),
+    )
     gw_forwards.load(replace=True)
 
     app = FastAPI()
@@ -102,6 +106,8 @@ class TestCreate:
         items = client.get("/__ui__/api/forwards").json()["items"]
         assert items[0]["host"] == "api.ag.com"
         assert audits and audits[-1]["event"] in {"ui_forward_create", "ui.forward.create"}
+        assert audits[-1]["control_request_id"].startswith("ui-ctrl-")
+        assert audits[-1]["event_schema_version"] == 1
 
     def test_create_duplicate_is_409(self, ctx) -> None:
         client, _path, _audits = ctx
