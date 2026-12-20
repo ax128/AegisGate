@@ -5,11 +5,25 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
+from aegisgate.config.paths import runtime_env_path
 from aegisgate.config.settings import settings
 from aegisgate.util.logger import logger
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
-_ENV_PATH = (Path.cwd() / "config" / ".env").resolve()
+_ENV_PATH_IMPORT = runtime_env_path()
+_ENV_PATH = _ENV_PATH_IMPORT
+
+
+def current_env_path() -> Path:
+    """Return the env file the console reads and writes.
+
+    Tests patch ``_ENV_PATH``. When it is left at the import-time value, resolve
+    live so ``AEGIS_CONFIG_DIR`` and cwd stay aligned with hot reload.
+    """
+    patched = Path(_ENV_PATH)
+    if patched != Path(_ENV_PATH_IMPORT):
+        return patched
+    return runtime_env_path()
 
 # The operator guides the console may serve, in the order it lists them. This is
 # an allow-list, not a deny-list: it used to serve every root *.md except a few
@@ -403,11 +417,23 @@ def _serialize_env_value(kind: str, value: object) -> str:
     return str(value)
 
 
+class InvalidBooleanError(ValueError):
+    """Raised when a console Boolean cannot be parsed strictly."""
+
+
+_TRUE_BOOLS = frozenset({"1", "true", "yes", "on"})
+_FALSE_BOOLS = frozenset({"0", "false", "no", "off"})
+
+
 def _parse_bool_value(value: object) -> bool:
     if isinstance(value, bool):
         return value
-    normalized = str(value or "").strip().lower()
-    return normalized in {"1", "true", "yes", "on"}
+    normalized = str(value if value is not None else "").strip().lower()
+    if normalized in _TRUE_BOOLS:
+        return True
+    if normalized in _FALSE_BOOLS:
+        return False
+    raise InvalidBooleanError("invalid_boolean")
 
 
 def _check_range(meta: dict[str, object], value: float) -> None:
@@ -470,9 +496,10 @@ def _coerce_config_value(meta: dict[str, object], raw_value: object) -> object:
 
 
 def _read_env_lines() -> list[str]:
-    if not _ENV_PATH.exists():
+    env_path = current_env_path()
+    if not env_path.exists():
         return []
-    return _ENV_PATH.read_text(encoding="utf-8").splitlines()
+    return env_path.read_text(encoding="utf-8").splitlines()
 
 
 def _write_env_updates(updates: dict[str, str]) -> None:
@@ -503,17 +530,25 @@ def _write_env_updates(updates: dict[str, str]) -> None:
     for key in updates:
         if key not in consumed:
             new_lines.append(f"{key}={updates[key]}")
+    env_path = current_env_path()
+    original_mode = 0o600
+    if env_path.exists():
+        try:
+            original_mode = env_path.stat().st_mode & 0o777
+        except OSError:
+            original_mode = 0o600
     try:
-        _ENV_PATH.parent.mkdir(parents=True, exist_ok=True)
+        env_path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", delete=False, dir=str(_ENV_PATH.parent)
+            "w", encoding="utf-8", delete=False, dir=str(env_path.parent)
         ) as tmp:
             tmp.write("\n".join(new_lines).rstrip() + "\n")
             tmp_path = Path(tmp.name)
-        tmp_path.replace(_ENV_PATH)
+        tmp_path.chmod(original_mode)
+        tmp_path.replace(env_path)
     except OSError as exc:
-        logger.error("config env write failed path=%s error=%s", _ENV_PATH, exc)
-        raise RuntimeError(f"无法写入 {_ENV_PATH}: {exc}") from exc
+        logger.error("config env write failed path=%s error=%s", env_path, exc)
+        raise RuntimeError(f"无法写入 {env_path}: {exc}") from exc
 
 
 def _restart_required_fields() -> frozenset[str]:
@@ -570,28 +605,52 @@ def _ui_config_payload() -> dict[str, object]:
         field_name = str(meta["field"])
         current_value = getattr(settings, field_name)
         default_value = _field_default(field_name)
+        from aegisgate.config.source import (
+            SOURCE_DEFAULT,
+            blocked_by_environment,
+            field_source,
+        )
+
+        source = field_source(field_name, env_values)
+        blocked = blocked_by_environment(field_name)
         item: dict[str, object] = {
             **meta,
             "value": current_value,
             "default": default_value,
             "requires_restart": field_name in restart_fields,
+            "source": source,
+            "effective_value": current_value,
+            "blocked_by_environment": blocked,
+            "runtime_state": "startup_snapshot" if field_name in restart_fields else "applied",
         }
         if meta.get("sensitive"):
             raw = str(current_value or "")
             item["value"] = ""
+            item["effective_value"] = ""
             item["has_value"] = bool(raw)
             item["masked"] = _mask_secret(raw)
             item["default"] = ""
-        if item["requires_restart"]:
-            raw_env = env_values.get(str(meta["env"]))
-            if raw_env is not None:
-                try:
-                    pending = _coerce_config_value(meta, raw_env)
-                except ValueError:
-                    pending = raw_env
-                if pending != current_value and not meta.get("sensitive"):
-                    # Written to .env but not applied to the running process.
-                    item["pending_value"] = pending
-                    item["value"] = pending
+        raw_env = env_values.get(str(meta["env"]))
+        pending = None
+        if raw_env is not None:
+            try:
+                pending = _coerce_config_value(meta, raw_env)
+            except ValueError:
+                pending = raw_env
+        if item["requires_restart"] and pending is not None:
+            if pending != current_value and not meta.get("sensitive"):
+                # Written to .env but not applied to the running process.
+                item["pending_value"] = pending
+                item["value"] = pending
+        elif blocked and pending is not None and pending != current_value and not meta.get("sensitive"):
+            item["pending_value"] = pending
+        if source == SOURCE_DEFAULT and "pending_value" not in item:
+            item.setdefault("runtime_state", "applied")
         items.append(item)
-    return {"items": items, "sections": [dict(s) for s in _UI_CONFIG_SECTIONS]}
+    env_path = current_env_path()
+    return {
+        "items": items,
+        "sections": [dict(s) for s in _UI_CONFIG_SECTIONS],
+        "config_dir": str(env_path.parent),
+        "env_path": str(env_path),
+    }

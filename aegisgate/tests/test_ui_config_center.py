@@ -206,6 +206,13 @@ class TestCoercion:
         assert _coerce_config_value(meta, "true") is True
         assert _coerce_config_value(meta, "off") is False
 
+    def test_unknown_bool_is_rejected(self) -> None:
+        from aegisgate.core.gateway_ui_config import InvalidBooleanError
+
+        meta = self._meta("enable_redaction")
+        with pytest.raises(InvalidBooleanError):
+            _coerce_config_value(meta, "maybe")
+
 
 class TestSections:
     def test_payload_carries_section_metadata(self) -> None:
@@ -236,7 +243,11 @@ class TestConfigRoute:
         env_path = tmp_path / ".env"
         env_path.write_text("AEGIS_LOG_LEVEL=info\n", encoding="utf-8")
         monkeypatch.setattr(ui_config, "_ENV_PATH", env_path)
-        monkeypatch.setattr(hot_reload, "reload_settings", lambda: None)
+        monkeypatch.setattr(
+            hot_reload,
+            "reload_settings",
+            lambda: hot_reload.ReloadSettingsResult(True, {"settings": "ok"}),
+        )
         monkeypatch.setattr(gateway_ui_routes, "write_audit", lambda payload: None)
 
         app = FastAPI()

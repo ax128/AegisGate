@@ -143,10 +143,11 @@ class TestReloadSettings:
             root_logger.setLevel(original_root_level)
             logger.setLevel(original_aegis_level)
 
-    def test_prefers_runtime_env_file_over_process_env_for_hot_reload(
+    def test_prefers_process_env_over_runtime_env_file_for_hot_reload(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("AEGIS_CONFIG_DIR", raising=False)
         config_dir = tmp_path / "config"
         config_dir.mkdir()
         (config_dir / ".env").write_text("AEGIS_LOG_LEVEL=info\n", encoding="utf-8")
@@ -176,9 +177,9 @@ class TestReloadSettings:
 
             hot_reload.reload_settings()
 
-            assert runtime_settings.log_level == "info"
-            assert root_logger.level == logging.INFO
-            assert logger.level == logging.INFO
+            assert runtime_settings.log_level == "debug"
+            assert root_logger.level == logging.DEBUG
+            assert logger.level == logging.DEBUG
         finally:
             root_logger.setLevel(original_root_level)
             logger.setLevel(original_aegis_level)

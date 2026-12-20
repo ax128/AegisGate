@@ -105,7 +105,11 @@ class HotReloader:
                             watched.path,
                             watched.label,
                         )
-                        callback()
+                        result = callback()
+                        if result is not None and getattr(result, "ok", True) is False:
+                            raise RuntimeError(
+                                getattr(result, "error", None) or "reload failed"
+                            )
                         # Clear degraded if the previously failed label succeeds
                         if self._degraded and self._last_error_label == watched.label:
                             self._degraded = False
@@ -182,40 +186,34 @@ _UPSTREAM_CLIENT_FIELDS: tuple[str, ...] = (
 )
 
 
+def _runtime_env_file_path() -> Path:
+    from aegisgate.config.paths import runtime_env_path
+
+    return runtime_env_path()
+
+
 def _parse_runtime_env_values() -> dict[str, str]:
-    runtime_env_path = (Path.cwd() / "config" / ".env").resolve()
-    values: dict[str, str] = {}
-    if not runtime_env_path.exists():
-        return values
-    for raw_line in runtime_env_path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = raw_line.partition("=")
-        key = key.strip()
-        if key.startswith("export "):
-            key = key[len("export ") :].strip()
-        if not key:
-            continue
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
-            value = value[1:-1]
-        values[key] = value
-    return values
+    from aegisgate.config.source import parse_env_file
+
+    return parse_env_file(_runtime_env_file_path())
 
 
 def _settings_from_runtime_env_file():
-    from aegisgate.config.settings import Settings, settings
+    """Build a Settings snapshot with process env > env file > defaults."""
+    import os
+
+    from aegisgate.config.settings import Settings
 
     runtime_values = _parse_runtime_env_values()
-    merged: dict[str, object] = {
-        field_name: getattr(settings, field_name)
-        for field_name in Settings.model_fields
-    }
-    for field_name in Settings.model_fields:
+    merged: dict[str, object] = {}
+    for field_name, field_info in Settings.model_fields.items():
         env_name = f"AEGIS_{field_name.upper()}"
-        if env_name in runtime_values:
+        if env_name in os.environ:
+            merged[field_name] = os.environ.get(env_name, "")
+        elif env_name in runtime_values:
             merged[field_name] = runtime_values[env_name]
+        else:
+            merged[field_name] = field_info.default
     return Settings.model_validate(merged)
 
 
@@ -233,43 +231,123 @@ def _apply_settings_payload(target: object, payload: dict[str, object]) -> None:
     target.__dict__.update(payload)
 
 
-def reload_settings() -> None:
-    """Reload config/.env into the global settings singleton.
+class ReloadSettingsResult:
+    """Structured outcome of ``reload_settings``. Truthy when ``ok`` is true."""
+
+    __slots__ = ("ok", "component_results", "error")
+
+    def __init__(
+        self,
+        ok: bool,
+        component_results: dict[str, str] | None = None,
+        error: str | None = None,
+    ) -> None:
+        self.ok = ok
+        self.component_results = component_results or {}
+        self.error = error
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+
+def _restore_reload_components(
+    previous_payload: dict[str, object],
+    previous_log_level: object,
+    previous_log_json: object,
+) -> dict[str, str]:
+    """Best-effort restore of components touched by a failed reload."""
+    from aegisgate.config.feature_flags import refresh_feature_flags
+    from aegisgate.config.settings import settings
+    from aegisgate.observability.logging import configure_logging
+
+    results: dict[str, str] = {}
+
+    def _run(name: str, action: Callable[[], None]) -> None:
+        try:
+            action()
+            results[name] = "restored"
+        except Exception:
+            logger.exception("hot_reload restore failed component=%s", name)
+            results[name] = "restore_failed"
+
+    _apply_settings_payload(settings, previous_payload)
+    results["settings"] = "restored"
+    _run("feature_flags", refresh_feature_flags)
+
+    def _restore_logging() -> None:
+        from aegisgate.util.logger import apply_log_level
+
+        apply_log_level(str(previous_log_level))
+        configure_logging(str(previous_log_level), json_format=bool(previous_log_json))
+
+    _run("logging", _restore_logging)
+
+    def _restore_pipeline() -> None:
+        from aegisgate.adapters.openai_compat.pipeline_runtime import (
+            reload_runtime_dependencies,
+        )
+
+        reload_runtime_dependencies(SimpleNamespace(**previous_payload))
+
+    _run("pipeline", _restore_pipeline)
+
+    def _restore_semantic() -> None:
+        from aegisgate.adapters.openai_compat.router import (
+            reload_semantic_client_settings,
+        )
+
+        reload_semantic_client_settings()
+
+    _run("semantic_client", _restore_semantic)
+    return results
+
+
+def reload_settings() -> ReloadSettingsResult:
+    """Reload the runtime env file into the global settings singleton.
 
     Security-critical fields in ``_IMMUTABLE_FIELDS`` are pinned at startup
     and cannot be changed via hot-reload.
 
     Mutable fields are applied in one ``__dict__.update`` after a complete
     ``Settings`` is built. Failure after that point rolls the snapshot back
-    so callers never keep a half-applied config.
+    so callers never keep a half-applied config. The result is structured:
+    callers must not treat a swallowed exception as success.
     """
     from aegisgate.config.feature_flags import refresh_feature_flags
     from aegisgate.config.settings import settings
     from aegisgate.observability.logging import configure_logging
 
     previous_payload: dict[str, object] | None = None
+    previous_log_level = settings.log_level
+    previous_log_json = settings.log_json
+    components: dict[str, str] = {}
     try:
         fresh = _settings_from_runtime_env_file()
         previous_payload = _mutable_settings_payload(settings)
         incoming = _mutable_settings_payload(fresh)
         _apply_settings_payload(settings, incoming)
+        components["settings"] = "ok"
         try:
             refresh_feature_flags()
+            components["feature_flags"] = "ok"
             # Re-check writable paths: reload may have reset audit_log_path /
             # sqlite_db_path back to the configured default, losing the runtime
             # fallback that was applied at startup when /app/logs is not writable.
             from aegisgate.init_config import ensure_runtime_storage_paths
 
             ensure_runtime_storage_paths()
+            components["storage_paths"] = "ok"
             from aegisgate.util.logger import apply_log_level
 
             apply_log_level(settings.log_level)
             configure_logging(settings.log_level, json_format=settings.log_json)
+            components["logging"] = "ok"
             from aegisgate.adapters.openai_compat.pipeline_runtime import (
                 reload_runtime_dependencies,
             )
 
             reload_runtime_dependencies(SimpleNamespace(**previous_payload))
+            components["pipeline"] = "ok"
             from aegisgate.adapters.openai_compat.upstream import (
                 schedule_close_upstream_async_client,
             )
@@ -279,17 +357,48 @@ def reload_settings() -> None:
                 for field_name in _UPSTREAM_CLIENT_FIELDS
             ):
                 schedule_close_upstream_async_client()
+                components["upstream_client"] = "ok"
+            else:
+                components["upstream_client"] = "unchanged"
             from aegisgate.adapters.openai_compat.router import (
                 reload_semantic_client_settings,
             )
 
             reload_semantic_client_settings()
-            logger.info("hot_reload settings reloaded from config/.env")
-        except Exception:
-            _apply_settings_payload(settings, previous_payload)
-            raise
-    except Exception:
+            components["semantic_client"] = "ok"
+            logger.info(
+                "hot_reload settings reloaded from %s", _runtime_env_file_path()
+            )
+            return ReloadSettingsResult(True, components)
+        except Exception as exc:
+            restore_results = _restore_reload_components(
+                previous_payload, previous_log_level, previous_log_json
+            )
+            components.update({f"restore_{k}": v for k, v in restore_results.items()})
+            logger.exception("hot_reload settings reload failed")
+            restored = all(
+                value in {"restored", "unchanged"} or not key.startswith("restore_")
+                for key, value in components.items()
+            ) and all(value == "restored" for value in restore_results.values())
+            return ReloadSettingsResult(
+                False,
+                components,
+                error=f"{type(exc).__name__}: {exc}",
+            ) if restored else ReloadSettingsResult(
+                False,
+                components,
+                error=f"restore_incomplete:{type(exc).__name__}: {exc}",
+            )
+    except Exception as exc:
         logger.exception("hot_reload settings reload failed")
+        if previous_payload is not None:
+            restore_results = _restore_reload_components(
+                previous_payload, previous_log_level, previous_log_json
+            )
+            components.update({f"restore_{k}": v for k, v in restore_results.items()})
+        return ReloadSettingsResult(
+            False, components, error=f"{type(exc).__name__}: {exc}"
+        )
 
 
 # Layers that must all succeed for a rules reload to count as applied. A console
@@ -504,7 +613,7 @@ def build_watcher() -> HotReloader:
 
     watcher = HotReloader(poll_seconds=_DEFAULT_POLL_SECONDS)
 
-    env_candidate = Path.cwd() / "config" / ".env"
+    env_candidate = _runtime_env_file_path()
     watcher.watch(env_candidate, _watch_label("env", env_candidate), reload_settings)
 
     # security_filters.yaml — resolved through the one shared resolver, so the

@@ -15,6 +15,7 @@ from pathlib import Path
 
 import yaml
 
+from aegisgate.config.paths import config_dir as runtime_config_dir
 from aegisgate.config.settings import settings
 from aegisgate.util.logger import logger
 
@@ -57,7 +58,13 @@ def _config_dir() -> Path:
 
 
 def _runtime_env_dir() -> Path:
-    return (Path.cwd() / "config").resolve()
+    """Directory that holds the runtime ``.env``.
+
+    Rules bootstrap still uses ``_config_dir()``, which can follow
+    ``security_rules_path``. The env file is a runtime secret/config file and
+    must share ``config_dir()`` with Settings, hot reload, and the console.
+    """
+    return runtime_config_dir()
 
 
 def _env_example_path() -> Path | None:
