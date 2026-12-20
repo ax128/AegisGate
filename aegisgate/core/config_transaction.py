@@ -482,6 +482,15 @@ def _run_locked_transaction(
         effective, pending, restart_required = _effective_pending(
             updated_fields, field_map
         )
+        from aegisgate.core.runtime_status import bump_config_generation
+
+        bump_config_generation(
+            {
+                "status": status,
+                "transaction_id": transaction_id,
+                "commit_state": commit_state,
+            }
+        )
         return ConfigTransactionResult(
             http_status=200,
             ok=True,

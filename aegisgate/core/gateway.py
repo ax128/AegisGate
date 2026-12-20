@@ -1946,102 +1946,18 @@ def health() -> dict:
 @app.get("/ready")
 @app.head("/ready")
 def ready() -> JSONResponse:
-    if not getattr(app.state, "ready", False):
-        return JSONResponse(
-            status_code=503,
-            content={"status": "starting", **process_identity_payload()},
-        )
+    from aegisgate.core.runtime_status import collect_readiness_snapshot
 
-    checks: dict[str, str] = {}
-
-    # Storage backend probe — lightweight get_mapping with non-existent keys
-    try:
-        from aegisgate.adapters.openai_compat.pipeline_runtime import store as _rt_store
-
-        if _rt_store is not None:
-            _rt_store.get_mapping("__readiness_probe__", "__readiness_probe__")
-            checks["storage"] = "ok"
-        else:
-            checks["storage"] = "not_initialized"
-    except Exception as exc:
-        checks["storage"] = f"error: {type(exc).__name__}"
-
-    # Hot-reload watcher health
-    try:
-        if _hot_reloader is not None:
-            checks["hot_reload"] = (
-                "degraded" if getattr(_hot_reloader, "_degraded", False) else "ok"
-            )
-        else:
-            checks["hot_reload"] = "disabled"
-    except Exception:
-        checks["hot_reload"] = "unknown"
-
-    # Security rules health — reported, deliberately not gating (see below).
-    try:
-        from aegisgate.config.security_rules import security_rules_load_error
-
-        reason = security_rules_load_error()
-        checks["security_rules"] = "ok" if reason is None else f"stale: {reason}"
-    except Exception:
-        checks["security_rules"] = "unknown"
-
-    audit_health = audit_sink_health()
-    checks["audit"] = str(audit_health.get("status", "unknown"))
-
-    # Risk-gate reachability — reported, deliberately not gating (see below).
-    try:
-        from aegisgate.adapters.openai_compat.router import policy_engine
-        from aegisgate.config.security_level import score_block_unreachable_reason
-
-        # settings.default_policy, not the literal "default": a deployment that
-        # set AEGIS_DEFAULT_POLICY=strict would otherwise be told about a policy
-        # file it never resolves. A request may still name its own policy; this
-        # reports the one the deployment serves by default.
-        gate_reason = score_block_unreachable_reason(
-            policy_engine.declared_risk_threshold(settings.default_policy)
-        )
-        checks["risk_gate"] = "ok" if gate_reason is None else f"unreachable: {gate_reason}"
-    except Exception:
-        checks["risk_gate"] = "unknown"
-
-    # A rules file that does not parse leaves the process enforcing the last good
-    # document rather than failing requests, which is the whole point of that
-    # behaviour — so it must not also take the gateway out of rotation. Every
-    # replica reads the same file, so gating here would drop all of them together
-    # and turn one config typo into a full outage. It is reported instead: the
-    # check is in the body for monitoring, and there is an ERROR in the log.
-    # ``risk_gate`` joins security_rules for the same reason and one of its own:
-    # ``low`` is *defined* to push the threshold past the clamp, so an unreachable
-    # gate is a deliberate configuration on that tier, not a fault. Gating on it
-    # would refuse to serve a deployment that asked for exactly this. It is
-    # reported because the opposite case — a tier that was meant to block and
-    # quietly cannot — is invisible from outside without it.
-    _NON_GATING_CHECKS = frozenset({"security_rules", "risk_gate"})
-    if (settings.audit_failure_action or "best_effort").strip().lower() != "block":
-        _NON_GATING_CHECKS = _NON_GATING_CHECKS | {"audit"}
-    all_ok = all(
-        value in ("ok", "disabled")
-        for name, value in checks.items()
-        if name not in _NON_GATING_CHECKS
+    snapshot = collect_readiness_snapshot(
+        ready=bool(getattr(app.state, "ready", False)),
+        hot_reloader=_hot_reloader,
     )
-    degraded = [
-        name for name, value in checks.items() if value not in ("ok", "disabled")
-    ]
-    status_code = 200 if all_ok else 503
-    return JSONResponse(
-        status_code=status_code,
-        content={
-            "status": "ready" if all_ok else "degraded",
-            "checks": checks,
-            # Named separately so a non-gating problem is still visible to anyone
-            # reading only the top of the body, not just to whoever diffs
-            # ``checks`` against a list of expected values.
-            "degraded_checks": degraded,
-            "audit": audit_health,
-            **process_identity_payload(),
-        },
-    )
+    body = {
+        key: value
+        for key, value in snapshot.items()
+        if key not in {"http_status", "snapshot_id"}
+    }
+    return JSONResponse(status_code=int(snapshot["http_status"]), content=body)
 
 
 @app.api_route("/", methods=["GET", "HEAD"])

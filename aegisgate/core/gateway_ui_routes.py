@@ -491,6 +491,20 @@ def register_ui_routes(app: FastAPI) -> None:
     async def local_ui_bootstrap(request: Request) -> dict[str, object]:
         return _ui_bootstrap_payload(request)
 
+    @app.get("/__ui__/api/overview")
+    async def local_ui_overview() -> JSONResponse:
+        from aegisgate.core.gateway import _hot_reloader, app as gateway_app
+        from aegisgate.core.runtime_status import (
+            collect_readiness_snapshot,
+            overview_from_snapshot,
+        )
+
+        snapshot = collect_readiness_snapshot(
+            ready=bool(getattr(gateway_app.state, "ready", False)),
+            hot_reloader=_hot_reloader,
+        )
+        return JSONResponse(content=overview_from_snapshot(snapshot))
+
     @app.get("/__ui__/api/docs")
     async def local_ui_docs_list() -> dict[str, object]:
         return {"items": _docs_catalog()}

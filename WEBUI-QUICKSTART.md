@@ -84,6 +84,7 @@ docker compose exec aegisgate cat config/aegis_gateway.key
 - 登录接口：`POST /__ui__/api/login`
 - 登录请求体：`{"password":"<gateway_key>"}`；成功后只会下发 UI session cookie
 - 登录后应调用 `GET /__ui__/api/bootstrap`，从返回的 `ui.csrf_token` 读取当前会话的 CSRF token
+- 运行态概览：`GET /__ui__/api/overview`，与 `/ready` 共用同一套检查快照，只返回安全摘要
 - 对 `__ui__/api/*` 的非只读请求（除 `POST /__ui__/api/login` 外的 `POST`/`PUT`/`PATCH`/`DELETE` 等），都必须携带请求头 `x-aegis-ui-csrf: <token>`
 - 只读接口（`GET` / `HEAD` / `OPTIONS`）不需要这个 Header
 
