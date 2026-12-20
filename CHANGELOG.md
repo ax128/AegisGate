@@ -19,7 +19,7 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 
 ### Added（运行态概览）
 
-- `/ready` 与 `GET /__ui__/api/overview` 共用同一套 readiness 快照。overview 只返回安全摘要、配置/规则 generation 和固定数量告警，不回显 Token、DSN 或异常原文。
+- `/ready` 与 `GET /__ui__/api/overview` 共用同一套 readiness 快照。overview 只返回安全摘要、配置/规则 generation 和固定数量告警，不回显 Token、DSN 或异常原文。进程尚未 ready 时，`/ready` 仍只返回 `status=starting` 与进程身份，保持原探测契约。
 - 控制台概览页读取 `/__ui__/api/overview`，展示就绪状态、配置/规则代数和固定数量告警。
 
 ### Added（WebUI 阶段 0 smoke）
@@ -33,6 +33,7 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 - Token、Compose、清空统计及既有控制面写操作写入版本化审计事件。观测标签仍为 `token_v1` / `token_v2`。
 - 控制面审计和审计查询对 Token 兼容路径脱敏；URL 字段支持显式清除，空值仍表示保持。查询层把旧事件名映射到 `ui.<resource>.<operation>`。
 - 规则写入审计保持 `ui.rule.update`，同时记录 `operation=add|update|delete` 和对应旧事件名。
+- Forward、密钥、探测和重启等控制面事件补齐 `event_schema_version`、`control_request_id` 与 session fingerprint。
 
 ### Changed（WebUI 配置来源与保存事务）
 
