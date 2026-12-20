@@ -9,6 +9,10 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 
 ## [Unreleased]
 
+### Added（WebUI 阶段 0 smoke）
+
+- 增加阶段 0 控制台 smoke：登录、CSRF、配置保存、ETag 冲突、`source_conflict`、掩码字段保持、显式清除、配置目录提示、需重启提示和退出登录。CI 无浏览器，因此用与控制台相同的 HTTP 会话加前端钩子断言作为替代。
+
 ### Fixed（WebUI 敏感展示与控制面审计）
 
 - 配置 JSON 对 URL/DSN 去掉 userinfo 并掩码 query value；掩码展示值不会回写 `.env`。
