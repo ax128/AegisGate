@@ -98,6 +98,28 @@ def test_token_route_labels_stay_closed() -> None:
     assert route_group_for_label("token_v2") == "v2"
 
 
+def test_closed_disposition_crosses_middleware_task_boundary() -> None:
+    import asyncio
+
+    from aegisgate.core.stats import (
+        bind_closed_disposition_scope,
+        remember_closed_disposition_value,
+        take_closed_disposition,
+    )
+
+    async def _run() -> str | None:
+        scope: dict = {"state": {}}
+        bind_closed_disposition_scope(scope)
+
+        async def _route() -> None:
+            remember_closed_disposition_value("sanitize")
+
+        await asyncio.create_task(_route())
+        return take_closed_disposition()
+
+    assert asyncio.run(_run()) == "sanitize"
+
+
 def test_closed_stats_wait_until_stream_body_finishes() -> None:
     import asyncio
 

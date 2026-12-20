@@ -582,6 +582,10 @@ class StatsCollector:
 _CLOSED_DISPOSITION: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "aegis_closed_disposition", default=None
 )
+_CLOSED_SCOPE: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "aegis_closed_scope", default=None
+)
+_CLOSED_DISPOSITION_STATE_KEY = "aegis_closed_disposition"
 
 
 def _resolve_action(ctx: RequestContext) -> str:
@@ -596,16 +600,39 @@ def _resolve_action(ctx: RequestContext) -> str:
     return "allow"
 
 
+def bind_closed_disposition_scope(scope: dict[str, Any]) -> None:
+    """Share one ASGI scope so route tasks can publish disposition to middleware."""
+    scope.setdefault("state", {})
+    _CLOSED_SCOPE.set(scope)
+
+
+def _closed_disposition_state() -> dict[str, Any] | None:
+    scope = _CLOSED_SCOPE.get()
+    if not isinstance(scope, dict):
+        return None
+    state = scope.setdefault("state", {})
+    return state if isinstance(state, dict) else None
+
+
 def remember_closed_disposition(ctx: RequestContext) -> None:
-    _CLOSED_DISPOSITION.set(_resolve_action(ctx))
+    remember_closed_disposition_value(_resolve_action(ctx))
 
 
 def remember_closed_disposition_value(disposition: str) -> None:
-    if disposition in DISPOSITIONS:
-        _CLOSED_DISPOSITION.set(disposition)
+    if disposition not in DISPOSITIONS:
+        return
+    state = _closed_disposition_state()
+    if state is not None:
+        state[_CLOSED_DISPOSITION_STATE_KEY] = disposition
+    _CLOSED_DISPOSITION.set(disposition)
 
 
 def take_closed_disposition() -> str | None:
+    state = _closed_disposition_state()
+    if state is not None and _CLOSED_DISPOSITION_STATE_KEY in state:
+        value = state.pop(_CLOSED_DISPOSITION_STATE_KEY, None)
+        _CLOSED_DISPOSITION.set(None)
+        return value if isinstance(value, str) else None
     value = _CLOSED_DISPOSITION.get()
     _CLOSED_DISPOSITION.set(None)
     return value
