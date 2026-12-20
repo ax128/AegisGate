@@ -514,6 +514,51 @@ def register_ui_routes(app: FastAPI) -> None:
         from aegisgate.core.stats import snapshot
         return JSONResponse(content=snapshot())
 
+    def _observability_window(request: Request) -> str | JSONResponse:
+        window = (request.query_params.get("window") or "15m").strip()
+        if window not in {"15m", "1h", "24h", "7d"}:
+            return JSONResponse(status_code=400, content={"error": "invalid_window"})
+        return window
+
+    @app.get("/__ui__/api/observability/summary")
+    async def local_ui_observability_summary(request: Request) -> JSONResponse:
+        from aegisgate.core.stats import summary
+
+        window = _observability_window(request)
+        if isinstance(window, JSONResponse):
+            return window
+        return JSONResponse(content=summary(window))
+
+    @app.get("/__ui__/api/observability/timeseries")
+    async def local_ui_observability_timeseries(request: Request) -> JSONResponse:
+        from aegisgate.core.stats import series as stats_series
+
+        window = _observability_window(request)
+        if isinstance(window, JSONResponse):
+            return window
+        bucket = (request.query_params.get("bucket") or "1h").strip()
+        if bucket not in {"1h", "1d"}:
+            return JSONResponse(status_code=400, content={"error": "invalid_bucket"})
+        return JSONResponse(content=stats_series(window, bucket))
+
+    @app.get("/__ui__/api/observability/facets")
+    async def local_ui_observability_facets(request: Request) -> JSONResponse:
+        from aegisgate.core.stats import summary
+
+        window = _observability_window(request)
+        if isinstance(window, JSONResponse):
+            return window
+        data = summary(window)
+        return JSONResponse(
+            content={
+                "window": window,
+                "route_group": data["route_group"],
+                "status_class": data["status_class"],
+                "disposition": data["disposition"],
+                "error_code": data["error_code"],
+            }
+        )
+
     @app.delete("/__ui__/api/stats")
     async def local_ui_stats_clear(request: Request) -> JSONResponse:
         from aegisgate.core.stats import clear

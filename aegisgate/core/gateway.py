@@ -326,7 +326,100 @@ def _observe_response(
         reject_reason=reject_reason,
         span=span,
     )
+    # BaseHTTPMiddleware returns at response.start. Streaming handlers write the
+    # real disposition only when the body generator finishes, so closed stats
+    # must wait until the body iterator is exhausted.
+    return _defer_closed_stats(
+        response,
+        route_label=route_label,
+        started_at=started_at,
+        reject_reason=reject_reason,
+    )
+
+
+def _defer_closed_stats(
+    response: Response,
+    *,
+    route_label: str,
+    started_at: float,
+    reject_reason: str | None,
+) -> Response:
+    iterator = getattr(response, "body_iterator", None)
+    if iterator is None:
+        _observe_closed_stats(
+            route_label=route_label,
+            started_at=started_at,
+            status_code=response.status_code,
+            reject_reason=reject_reason,
+        )
+        return response
+
+    observed = False
+
+    async def _complete_after_body():
+        nonlocal observed
+        try:
+            async for chunk in iterator:
+                yield chunk
+        finally:
+            if not observed:
+                observed = True
+                _observe_closed_stats(
+                    route_label=route_label,
+                    started_at=started_at,
+                    status_code=response.status_code,
+                    reject_reason=reject_reason,
+                )
+
+    response.body_iterator = _complete_after_body()
     return response
+
+
+def _observe_closed_stats(
+    *,
+    route_label: str,
+    started_at: float,
+    status_code: int,
+    reject_reason: str | None,
+) -> None:
+    try:
+        from aegisgate.core.stats import observe_closed, route_group_for_label
+
+        group = route_group_for_label(route_label)
+        if group is None:
+            return
+        error_code = "none"
+        if reject_reason in {
+            "token_not_found",
+            "invalid_filter_mode",
+            "ui_auth_required",
+            "ui_csrf_invalid",
+            "request_too_large",
+            "gateway_internal_error",
+        }:
+            error_code = (
+                "internal_error"
+                if reject_reason == "gateway_internal_error"
+                else reject_reason
+            )
+        elif status_code >= 500:
+            error_code = "upstream_error"
+        elif status_code >= 400:
+            error_code = "blocked"
+        from aegisgate.core.stats import take_closed_disposition
+
+        disposition = take_closed_disposition()
+        if disposition not in {"allow", "sanitize", "block", "pass", "review"}:
+            disposition = "block" if status_code >= 400 else "allow"
+        observe_closed(
+            route_group=group,
+            status_code=status_code,
+            latency_seconds=max(time.perf_counter() - started_at, 0.0),
+            disposition=disposition,
+            error_code=error_code,
+        )
+    except Exception:
+        logger.debug("closed stats observe failed", exc_info=True)
 
 
 # ---------------------------------------------------------------------------
@@ -601,6 +694,12 @@ class GWTokenRewriteMiddleware:
                     reject_reason="invalid_filter_mode",
                     span=span,
                 )
+                _observe_closed_stats(
+                    route_label=route_label,
+                    started_at=started_at,
+                    status_code=response.status_code,
+                    reject_reason="invalid_filter_mode",
+                )
                 await response(scope, receive, send)
                 return
 
@@ -628,6 +727,12 @@ class GWTokenRewriteMiddleware:
                     status_code=response.status_code,
                     reject_reason="token_not_found",
                     span=span,
+                )
+                _observe_closed_stats(
+                    route_label=route_label,
+                    started_at=started_at,
+                    status_code=response.status_code,
+                    reject_reason="token_not_found",
                 )
                 await response(scope, receive, send)
                 return
@@ -674,6 +779,12 @@ class GWTokenRewriteMiddleware:
                                 reject_reason="port_not_allowed",
                                 span=span,
                             )
+                            _observe_closed_stats(
+                                route_label=route_label,
+                                started_at=started_at,
+                                status_code=response.status_code,
+                                reject_reason="port_not_allowed",
+                            )
                             await response(scope, receive, send)
                             return
                     if port not in _allowed_ports:
@@ -696,6 +807,12 @@ class GWTokenRewriteMiddleware:
                                 status_code=response.status_code,
                                 reject_reason="port_not_allowed",
                                 span=span,
+                            )
+                            _observe_closed_stats(
+                                route_label=route_label,
+                                started_at=started_at,
+                                status_code=response.status_code,
+                                reject_reason="port_not_allowed",
                             )
                             await response(scope, receive, send)
                             return
@@ -733,6 +850,12 @@ class GWTokenRewriteMiddleware:
                                     status_code=response.status_code,
                                     reject_reason="invalid_filter_mode",
                                     span=span,
+                                )
+                                _observe_closed_stats(
+                                    route_label=route_label,
+                                    started_at=started_at,
+                                    status_code=response.status_code,
+                                    reject_reason="invalid_filter_mode",
                                 )
                                 await response(scope, receive, send)
                                 return
@@ -773,6 +896,12 @@ class GWTokenRewriteMiddleware:
                     status_code=response.status_code,
                     reject_reason="invalid_path",
                     span=span,
+                )
+                _observe_closed_stats(
+                    route_label=route_label,
+                    started_at=started_at,
+                    status_code=response.status_code,
+                    reject_reason="invalid_path",
                 )
                 await response(scope, receive, send)
                 return
@@ -816,6 +945,12 @@ class GWTokenRewriteMiddleware:
                     status_code=response.status_code,
                     reject_reason="missing_upstream",
                     span=span,
+                )
+                _observe_closed_stats(
+                    route_label=route_label,
+                    started_at=started_at,
+                    status_code=response.status_code,
+                    reject_reason="missing_upstream",
                 )
                 await response(scope, receive, send)
                 return
@@ -999,6 +1134,9 @@ async def security_boundary_middleware(request: Request, call_next):
     if injected_tenant_id:
         boundary["tenant_id"] = injected_tenant_id
     request.state.security_boundary = boundary
+    from aegisgate.core.stats import bind_closed_disposition_scope
+
+    bind_closed_disposition_scope(request.scope)
     route_label = _observability_route_label(request.url.path)
     started_at = time.perf_counter()
     method = request.method.upper()

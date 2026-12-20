@@ -9,6 +9,14 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 
 ## [Unreleased]
 
+### Added（低基数统计）
+
+- `stats.json` 增加 schema version 2 和封闭枚举聚合；旧五项 totals 保持兼容。
+- 新增 `/__ui__/api/observability/summary|timeseries|facets`，窗口和 bucket 使用固定枚举。P95 仅为 bucket 估算。Token 路径标签仍为 `token_v1` / `token_v2`。
+- closed 统计按小时落桶后再按窗口聚合；无效 Token 早退也会记入 closed 统计。控制台统计页展示 24 小时摘要。
+- closed disposition 使用请求完成点的 allow/sanitize/block/pass/review，而不只按 HTTP 状态码归类。流式响应会等到响应体结束后再记账。disposition 写在共享 ASGI scope state 上，避免 BaseHTTPMiddleware 子任务里的 contextvar 传不回中间件。
+- timeseries 改为按 closed hourly 聚合；Token 早退路径补齐 closed 统计；v2 / Forward 写入真实 disposition。控制台可切换 15m/1h/24h/7d 窗口并展示 facets 与时序点数。
+
 ### Added（运行态概览）
 
 - `/ready` 与 `GET /__ui__/api/overview` 共用同一套 readiness 快照。overview 只返回安全摘要、配置/规则 generation 和固定数量告警，不回显 Token、DSN 或异常原文。进程尚未 ready 时，`/ready` 仍只返回 `status=starting` 与进程身份，保持原探测契约。
