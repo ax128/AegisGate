@@ -13,7 +13,8 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 
 - 配置历史只保存字段名、类型、来源、状态和随机版本号；回滚快照加密保存，密钥放在配置卷的 `.ui_keys/`，不与历史/审计文件同目录。
 - `GET /__ui__/api/config/history` 与 `POST /__ui__/api/config/rollback` 复用阶段 0 的锁、ETag、reload 和 degraded 语义。回滚会重做来源冲突和候选校验，启动项返回 `pending_restart`。未引入 journal 崩溃恢复。
-- 控制台提供配置历史列表和回滚确认。
+- 控制台提供配置历史列表和回滚确认。确认框展示字段摘要，不回显敏感值。
+- 回滚响应始终带 `transaction_id`；`AEGIS_CONFIG_DIR` 下的历史、快照和密钥目录同样忽略入库。
 
 ### Changed（配置字段体验）
 

@@ -221,6 +221,7 @@ def rollback_to_version(
     from aegisgate.core.hot_reload import reload_settings
     from aegisgate.core.ui_etag import etag_for_file, if_match_is_specific, if_match_is_stale
 
+    transaction_id = f"ui-rollback-{version}"
     snapshot = load_snapshot(version)
     if snapshot is None:
         return {
@@ -228,6 +229,7 @@ def rollback_to_version(
             "status": "rejected",
             "commit_state": "none",
             "error": "history_not_found",
+            "transaction_id": transaction_id,
             "http_status": 404,
         }
 
@@ -244,6 +246,7 @@ def rollback_to_version(
                     "status": "rejected",
                     "commit_state": "none",
                     "error": "etag_mismatch" if if_match else "if_match_required",
+                    "transaction_id": transaction_id,
                     "http_status": 409,
                     "old_etag": current_etag,
                 }
@@ -261,6 +264,7 @@ def rollback_to_version(
                     "commit_state": "none",
                     "error": "source_conflict",
                     "blocked_by_environment": blocked,
+                    "transaction_id": transaction_id,
                     "http_status": 409,
                 }
             candidate_error = _validate_snapshot(target_values, field_map)
@@ -271,6 +275,7 @@ def rollback_to_version(
                     "commit_state": "none",
                     "error": "invalid_field_value",
                     "detail": candidate_error,
+                    "transaction_id": transaction_id,
                     "http_status": 400,
                 }
             original, mode = _snapshot_file(path)
@@ -284,6 +289,7 @@ def rollback_to_version(
                     "status": "rejected",
                     "commit_state": "none",
                     "error": "env_write_failed",
+                    "transaction_id": transaction_id,
                     "http_status": 500,
                 }
             reload_ok, components, error, restore_complete = _reload_outcome(reload_settings())
@@ -302,13 +308,13 @@ def rollback_to_version(
                 bump_config_generation(
                     {
                         "status": status,
-                        "transaction_id": f"ui-rollback-{version}",
+                        "transaction_id": transaction_id,
                         "commit_state": commit_state,
                     }
                 )
                 try:
                     record_history(
-                        transaction_id=f"ui-rollback-{version}",
+                        transaction_id=transaction_id,
                         etag=new_etag,
                         previous_bytes=original,
                         updated={name: True for name in changed_fields},
@@ -322,6 +328,7 @@ def rollback_to_version(
                     "commit_state": commit_state,
                     "http_status": 200,
                     "version": version,
+                    "transaction_id": transaction_id,
                     "changed_fields": changed_fields,
                     "restart_required": restart_required,
                     "component_results": components,
@@ -336,6 +343,7 @@ def rollback_to_version(
                     "commit_state": "none",
                     "error": "reload_failed",
                     "detail": error,
+                    "transaction_id": transaction_id,
                     "http_status": 500,
                 }
             return {
@@ -344,6 +352,7 @@ def rollback_to_version(
                 "commit_state": "unknown",
                 "error": "reload_degraded",
                 "detail": error,
+                "transaction_id": transaction_id,
                 "http_status": 503,
             }
 

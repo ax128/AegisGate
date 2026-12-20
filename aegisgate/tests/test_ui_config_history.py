@@ -66,6 +66,7 @@ def test_rollback_restores_previous_bytes(client: TestClient) -> None:
     assert rolled.status_code == 200, rolled.text
     assert "AEGIS_LOG_LEVEL=debug" in client.env_path.read_text(encoding="utf-8")
     assert rolled.json()["status"] == "applied"
+    assert rolled.json()["transaction_id"].startswith("ui-rollback-")
 
 
 def test_history_key_persists_under_config_dir(client: TestClient, tmp_path: Path) -> None:

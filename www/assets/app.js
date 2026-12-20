@@ -1154,7 +1154,7 @@ async function loadConfigHistory() {
           `<div class="config-history-item">` +
           `<strong>${escapeHtml(item.ts || "")}</strong> · ${escapeHtml(item.status || "")}` +
           ` · ${escapeHtml(fields)}` +
-          ` <button type="button" class="btn-sm-ghost" data-rollback-version="${escapeHtml(item.version || "")}">回滚到此次变更前</button>` +
+          ` <button type="button" class="btn-sm-ghost" data-rollback-version="${escapeHtml(item.version || "")}" data-rollback-fields="${escapeHtml(fields)}">回滚到此次变更前</button>` +
           `</div>`
         );
       })
@@ -1168,10 +1168,11 @@ document.addEventListener("click", async (event) => {
   const button = event.target.closest("[data-rollback-version]");
   if (!button) return;
   const version = button.dataset.rollbackVersion;
+  const fields = button.dataset.rollbackFields || "无字段摘要";
   const ok = await AegisUI.confirm({
     title: "确认回滚配置",
-    message: "将恢复该次变更前的配置文件，并重新执行来源冲突和启动项校验。",
-    detail: `版本 ${version}`,
+    message: "将恢复该次变更前的配置文件，并重新执行来源冲突和启动项校验。敏感值不会回显。",
+    detail: `版本 ${version}；变更字段：${fields}`,
     confirmLabel: "回滚",
     danger: true,
   });
