@@ -162,6 +162,21 @@ def test_gateway_applies_provider_model_policy_once(
     )
     assert getattr(rejected, "status_code", None) == 400
 
+    default_request = Request({"type": "http", "path": "/v1/embeddings"})
+    default_request.scope["aegis_provider_route_id"] = "model-route"
+    defaulted = openai_router._apply_provider_model_policy(
+        {"model": "provider-alias", "input": "hi"}, default_request
+    )
+    assert isinstance(defaulted, dict)
+    assert defaulted["model"] == "provider-real"
+
+    generic_request = Request({"type": "http", "path": "/v1/embeddings"})
+    generic_request.scope["aegis_provider_route_id"] = "model-route"
+    blocked = openai_router._apply_provider_model_policy(
+        {"model": "unapproved", "input": "hi"}, generic_request
+    )
+    assert getattr(blocked, "status_code", None) == 400
+
 
 def test_route_resolver_is_provider_first_and_requires_secret(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AEGIS_CONFIG_DIR", str(tmp_path / "config"))
@@ -178,3 +193,26 @@ def test_route_resolver_is_provider_first_and_requires_secret(tmp_path: Path, mo
     assert resolved is not None
     assert resolved.upstream_base == "https://provider.example.test/v1"
     assert resolver.outbound_headers("r1", {"Authorization": "Bearer client"})["X-API-Key"] == "secret"
+
+
+def test_model_for_uses_default_model_when_request_omits_model(tmp_path: Path) -> None:
+    store = ControlStore(tmp_path / "control.db")
+    store.create_provider(
+        ProviderProfile(
+            id="models",
+            name="Models",
+            adapter_type="openai_compatible",
+            origin="https://provider.example.test",
+            default_model="provider-real",
+            allowed_models=("provider-real",),
+        )
+    )
+    store.create_route(
+        RouteBinding(
+            id="model-route",
+            client_token="model-token",
+            provider_id="models",
+        )
+    )
+    resolver = RouteResolver(store, enabled=True)
+    assert resolver.model_for("model-route", None) == "provider-real"
