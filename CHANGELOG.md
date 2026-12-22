@@ -9,14 +9,6 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 
 ## [Unreleased]
 
-### Fixed（Provider Secret 版本）
-
-- 清除 Provider Secret 后再写入时，版本号按历史最大版本递增，避免与已吊销记录冲突。
-- 相对路径的 Provider 控制库跟随 `AEGIS_CONFIG_DIR`，数据库文件权限限制为 `0600`。
-- Provider 模型允许列表覆盖 generic proxy；请求未带模型时使用 Route/Provider 默认模型。
-- 已迁移 Token 在 Provider Route 禁用后回落到 legacy 映射；Provider 拒绝路径补记观测统计。
-- Provider 流式响应超过大小上限时中止连接，不再以不完整的成功响应结束。
-
 ### Documentation（操作文档与现行实现对齐）
 
 - README、SKILL、UPSTREAM-QUICKSTART 改为默认 Compose 独立启动；外部上游只通过对应 overlay 启用。
