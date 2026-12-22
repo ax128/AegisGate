@@ -101,6 +101,15 @@ def collect_readiness_snapshot(*, ready: bool, hot_reloader: object | None) -> d
     audit_health = audit_sink_health()
     checks["audit"] = str(audit_health.get("status", "unknown"))
 
+    if settings.enable_provider_registry:
+        try:
+            from aegisgate.providers.resolver import get_provider_resolver
+
+            control_health = get_provider_resolver().control_store.health()
+            checks["provider_control_store"] = "ok" if control_health.get("ok") else "degraded"
+        except Exception:
+            checks["provider_control_store"] = "degraded"
+
     try:
         from aegisgate.adapters.openai_compat.router import policy_engine
         from aegisgate.config.security_level import score_block_unreachable_reason

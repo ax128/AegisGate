@@ -365,6 +365,10 @@ _UI_CONFIG_FIELDS: tuple[dict[str, object], ...] = (
        "compat", "模型映射", "内置 token 可预测，生产不建议开启"),
     _f("AEGIS_COMPAT_MODEL_MAP_PATH", "compat_model_map_path", "模型映射文件路径", "string",
        "compat", "模型映射"),
+    _f("AEGIS_ENABLE_PROVIDER_REGISTRY", "enable_provider_registry", "Provider Registry 灰度开关", "bool",
+       "compat", "Provider", "关闭时完全使用 legacy Token/Forward/default 路由；启动时固定"),
+    _f("AEGIS_PROVIDER_CONTROL_DB_PATH", "provider_control_db_path", "Provider 控制库路径", "string",
+       "compat", "Provider", "独立于脱敏 KVStore；需与 Fernet key 分开备份"),
 
     # ---- v2 proxy ----
     _f("AEGIS_ENABLE_V2_PROXY", "enable_v2_proxy", "启用 v2 代理", "bool", "v2", "开关"),
