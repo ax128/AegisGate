@@ -9,6 +9,11 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 
 ## [Unreleased]
 
+### Added（Provider 控制面）
+
+- 新增独立 Provider 控制库、加密 Secret、RouteResolver、管理 API 和控制台面板。默认关闭 `AEGIS_ENABLE_PROVIDER_REGISTRY`，旧 Token、Forward 和默认上游保持原语义。
+- `AEGIS_DOCKER_UPSTREAMS` 只在当前进程注入，不再回写 `gw_tokens.json`。
+
 ### Fixed（Provider Secret 版本）
 
 - 清除 Provider Secret 后再写入时，版本号按历史最大版本递增，避免与已吊销记录冲突。
