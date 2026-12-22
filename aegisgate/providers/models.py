@@ -135,9 +135,18 @@ class SecurityProfile:
             raise ProviderValidationError("public_exposure must be internal or public")
         if self.max_request_bytes <= 0 or self.max_response_bytes <= 0:
             raise ProviderValidationError("security profile byte limits must be positive")
-        object.__setattr__(self, "filter_overrides", {
+        overrides = {
             str(key): bool(value) for key, value in dict(self.filter_overrides).items()
-        })
+        }
+        if not self.request_redaction or not self.response_filtering:
+            raise ProviderValidationError(
+                "Provider security profiles cannot disable baseline filtering"
+            )
+        if any(not value for value in overrides.values()):
+            raise ProviderValidationError(
+                "Provider security profiles cannot disable individual filters"
+            )
+        object.__setattr__(self, "filter_overrides", overrides)
 
     def to_payload(self) -> dict[str, Any]:
         payload = asdict(self)
