@@ -32,23 +32,19 @@ def is_blocked_ip(
     return not addr.is_global or addr.is_reserved
 
 
-async def resolve_public_ips(
+async def resolve_all_ips(
     hostname: str,
 ) -> tuple[tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, ...], str | None]:
-    """Resolve hostname to public IPs using async DNS. Returns (ips, error_message).
+    """Resolve a host without applying the public/private policy.
 
-    Uses asyncio loop.getaddrinfo to avoid blocking the event loop.
-    Fail-closed: DNS failures or empty results return an error.
+    Callers that explicitly authorize private targets still use this helper so
+    the resulting addresses can be pinned. Metadata hosts remain denied in all
+    modes because they are never valid Provider targets.
     """
     lowered = (hostname or "").strip().lower().strip(".")
     if not lowered:
         return (), "invalid_upstream_host"
-    if lowered in SSRF_METADATA_HOSTS or lowered in {
-        "localhost",
-        "localhost.localdomain",
-    }:
-        return (), "target url points to an internal/private address (SSRF protection)"
-    if lowered.endswith(".internal"):
+    if lowered in SSRF_METADATA_HOSTS or lowered.endswith(".internal"):
         return (), "target url points to an internal/private address (SSRF protection)"
 
     try:
@@ -57,11 +53,6 @@ async def resolve_public_ips(
         literal_addr = None
 
     if literal_addr is not None:
-        if is_blocked_ip(literal_addr):
-            return (
-                (),
-                "target url points to an internal/private address (SSRF protection)",
-            )
         return (literal_addr,), None
 
     try:
@@ -72,7 +63,7 @@ async def resolve_public_ips(
             "dns lookup failed host=%s — blocking (fail-closed)",
             lowered,
         )
-        return (), "target url points to an internal/private address (SSRF protection)"
+        return (), "upstream_dns_failed"
 
     resolved: set[ipaddress.IPv4Address | ipaddress.IPv6Address] = set()
     for family, _socktype, _proto, _canonname, sockaddr in infos:
@@ -89,12 +80,21 @@ async def resolve_public_ips(
             "dns resolved empty host=%s — blocking (fail-closed)",
             lowered,
         )
-        return (), "target url points to an internal/private address (SSRF protection)"
-
-    if any(is_blocked_ip(addr) for addr in resolved):
-        return (), "target url points to an internal/private address (SSRF protection)"
+        return (), "upstream_dns_failed"
 
     return tuple(sorted(resolved, key=lambda a: (a.version, int(a)))), None
+
+
+async def resolve_public_ips(
+    hostname: str,
+) -> tuple[tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, ...], str | None]:
+    """Resolve hostname and return only globally routable addresses."""
+    resolved, error = await resolve_all_ips(hostname)
+    if error is not None:
+        return (), error
+    if any(is_blocked_ip(addr) for addr in resolved):
+        return (), "target url points to an internal/private address (SSRF protection)"
+    return resolved, None
 
 
 def format_connect_host(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str:

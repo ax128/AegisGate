@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
-import asyncio
-import ipaddress
-import socket
 from dataclasses import dataclass
 from typing import Mapping
 from urllib.parse import urlparse
 
 import httpx
 
-from aegisgate.util.ip_safety import bound_connect_url, request_host_header, resolve_public_ips
+from aegisgate.util.ip_safety import (
+    bound_connect_url,
+    request_host_header,
+    resolve_all_ips,
+    resolve_public_ips,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,23 +39,10 @@ class PinnedTransport:
         if not allow_private:
             raise ValueError("target url points to an internal/private address (SSRF protection)")
         # Explicitly authorised private targets still use the same pinned path.
-        try:
-            literal = ipaddress.ip_address(hostname)
-            return (bound_connect_url(parsed, literal),), request_host_header(parsed)
-        except ValueError:
-            loop = asyncio.get_running_loop()
-            infos = await loop.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
-            addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
-            for family, _socktype, _proto, _canon, sockaddr in infos:
-                if family not in {socket.AF_INET, socket.AF_INET6}:
-                    continue
-                try:
-                    addresses.append(ipaddress.ip_address(sockaddr[0]))
-                except ValueError:
-                    continue
-            if not addresses:
-                raise ValueError("upstream_dns_failed")
-            return tuple(bound_connect_url(parsed, addr) for addr in addresses), request_host_header(parsed)
+        resolved, resolve_error = await resolve_all_ips(hostname)
+        if resolve_error is not None or not resolved:
+            raise ValueError(resolve_error or "upstream_dns_failed")
+        return tuple(bound_connect_url(parsed, addr) for addr in resolved), request_host_header(parsed)
 
     async def request(
         self,
@@ -84,6 +73,7 @@ class PinnedTransport:
                         connect_url,
                         headers=request_headers,
                         content=content,
+                        extensions={"sni_hostname": parsed.hostname},
                     )
             except httpx.HTTPError as exc:
                 last_error = exc
@@ -114,7 +104,12 @@ class PinnedTransport:
                         timeout=httpx.Timeout(timeout_seconds),
                         limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
                     ) as client:
-                        async with client.stream(method, connect_url, headers=request_headers) as response:
+                        async with client.stream(
+                            method,
+                            connect_url,
+                            headers=request_headers,
+                            extensions={"sni_hostname": parsed.hostname},
+                        ) as response:
                             status_code = response.status_code
                 if status_code != 405:
                     break
