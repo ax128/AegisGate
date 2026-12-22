@@ -22,7 +22,7 @@ Docker 运行时挂载本目录。当前版本已支持对部分文件做轮询�
 | `.gw_forwards.json.hosts` | 上次成功加载的转发域名清单，坏文件时按它 fail-closed，权限 `0600` | 否 | — | 否 |
 | `model_map.json` | compat 模式的全局模型映射 + `allowed_models` 扩展 | 是 | **否，需重启** | 否 |
 | `stats.json` | 请求统计持久化（`core/stats.py` 运行时写入） | 否 | — | 否 |
-| `aegisgate-control.db` | Provider/Route/ModelPolicy/SecurityProfile/Secret 版本控制库；独立于脱敏 KVStore | 否 | Provider 提交后按版本读取 | **Secret 密文** |
+| `aegisgate-control.db` | Provider/Route/ModelPolicy/SecurityProfile/Secret 版本控制库；独立于脱敏 KVStore，权限 `0600`。相对路径跟随 `AEGIS_CONFIG_DIR` | 否 | Provider 提交后按版本读取 | **Secret 密文** |
 | `ui_config_history.jsonl` | 控制台配置历史：只保存字段名、类型、来源、状态和随机版本号 | 否 | — | 否 |
 | `ui_config_snapshots/` | 加密后的配置回滚快照，目录 `0700`、文件 `0600` | 否 | — | **是** |
 | `.ui_keys/` | 配置历史加密密钥，与历史/审计文件分开放；目录 `0700`、`config_history.key` 为 `0600` | 否 | — | **是** |
@@ -202,7 +202,8 @@ Docker 运行时挂载本目录。当前版本已支持对部分文件做轮询�
 - **Docker 部署（当前默认）**：Compose 设为 `AEGIS_GW_TOKENS_PATH=/app/aegisgate/policies/rules/gw_tokens.json`，并将 `./config` 挂载到该目录，因此会持久化到宿主机 `./config/gw_tokens.json`，重启后不丢失。
 - 若你改为 `/tmp/...` 等临时路径，容器重启后 token 可能丢失。
 - 若同时配置了 `AEGIS_DOCKER_UPSTREAMS`，启动时仅在当前进程内静默覆盖同名 token；该环境值是权威来源，但**不会写回** `gw_tokens.json`。迁移/备份时必须分别保存环境配置、legacy JSON、Provider 控制库和 Fernet key。
-- Provider 控制库默认是 `config/aegisgate-control.db`，Provider UI 只写控制库，不双写 legacy JSON 或 `.env`。首期按单进程控制面交付，多实例必须共享此数据库并自行提供会话/通知一致性。
+- Provider 控制库默认是 `config/aegisgate-control.db`，相对路径跟随 `AEGIS_CONFIG_DIR`，文件权限 `0600`。Provider UI 只写控制库，不双写 legacy JSON 或 `.env`。备份前先做 SQLite WAL checkpoint，并与 Fernet key 一起保存。首期按单进程控制面交付，多实例必须共享此数据库并自行提供会话/通知一致性。
+- 已迁移的 legacy Token 在对应 Provider Route 被禁用后，会回落到原来的 `gw_tokens.json` 映射；要彻底停用该 Token，需删除 RouteBinding 或关闭 `AEGIS_ENABLE_PROVIDER_REGISTRY`。
 
 ---
 
