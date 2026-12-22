@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 18080
     enable_relay_endpoint: bool = False
+    # Provider registry is an explicit rollout gate. Legacy Token/Forward/default
+    # routing remains the only path while this is false.
+    enable_provider_registry: bool = False
+    provider_control_db_path: str = "config/aegisgate-control.db"
 
     upstream_timeout_seconds: float = Field(default=600.0, gt=0, le=3600)
     upstream_max_connections: int = Field(default=300, ge=1, le=10_000)
