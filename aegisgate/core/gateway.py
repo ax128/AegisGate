@@ -705,23 +705,58 @@ class GWTokenRewriteMiddleware:
                 return
 
         provider_route = None
+        provider_reject: ProviderRouteError | None = None
         if settings.enable_provider_registry:
             try:
                 provider_route = get_provider_resolver().resolve_token(token)
             except ProviderRouteError as exc:
+                provider_reject = exc
+
+        mapping = gw_tokens_get(token)
+        if provider_reject is not None:
+            disabled = provider_reject.code in {"provider_disabled", "route_disabled"}
+            if disabled and mapping:
+                logger.warning(
+                    "provider route disabled; falling back to legacy token=%s reason=%s",
+                    mask_for_log(token),
+                    provider_reject.code,
+                )
+                provider_route = None
+            else:
                 logger.warning(
                     "provider route rejected token=%s reason=%s",
                     mask_for_log(token),
-                    exc.code,
+                    provider_reject.code,
                 )
-                response = JSONResponse(
-                    status_code=503 if exc.code in {"provider_disabled", "route_disabled"} else 403,
-                    content={"error": "provider_route_unavailable", "code": exc.code},
-                )
-                await response(scope, receive, send)
-                return
-
-        mapping = gw_tokens_get(token)
+                status_code = 503 if disabled else 403
+                with trace_span(
+                    "gateway.request",
+                    http_method=method,
+                    http_route=route_label,
+                ) as span:
+                    response = JSONResponse(
+                        status_code=status_code,
+                        content={
+                            "error": "provider_route_unavailable",
+                            "code": provider_reject.code,
+                        },
+                    )
+                    _record_request_observability(
+                        method=method,
+                        route_label=route_label,
+                        started_at=started_at,
+                        status_code=response.status_code,
+                        reject_reason="provider_route_unavailable",
+                        span=span,
+                    )
+                    _observe_closed_stats(
+                        route_label=route_label,
+                        started_at=started_at,
+                        status_code=response.status_code,
+                        reject_reason="provider_route_unavailable",
+                    )
+                    await response(scope, receive, send)
+                    return
         if provider_route is not None:
             mapping = {
                 "upstream_base": provider_route.upstream_base,
@@ -1171,6 +1206,19 @@ def _apply_provider_response_limit(
             detail="Provider response exceeded the configured size limit",
         )
 
+    declared_length = str(response.headers.get("content-length") or "").strip()
+    if declared_length:
+        try:
+            if int(declared_length) > max_bytes:
+                boundary["rejected_reason"] = "provider_response_too_large"
+                return _blocked_response(
+                    status_code=502,
+                    reason="provider_response_too_large",
+                    detail="Provider response exceeded the configured size limit",
+                )
+        except ValueError:
+            pass
+
     iterator = getattr(response, "body_iterator", None)
     if iterator is None:
         return response
@@ -1186,7 +1234,8 @@ def _apply_provider_response_limit(
                 chunk_size = len(str(chunk).encode("utf-8"))
             if total + chunk_size > max_bytes:
                 boundary["rejected_reason"] = "provider_response_too_large"
-                return
+                # Abort the stream instead of ending a 200 response early.
+                raise RuntimeError("provider_response_too_large")
             total += chunk_size
             yield chunk
 

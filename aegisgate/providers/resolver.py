@@ -106,14 +106,25 @@ class RouteResolver:
             client_headers=client_headers,
         )
 
-    def model_for(self, route_id: str, model: str) -> str:
+    def model_for(self, route_id: str, model: str | None) -> str:
         record = self.control_store.get_route(route_id)
         if record is None:
             raise ProviderRouteError("route_not_found")
         provider = self.control_store.get_provider(record.value.provider_id)
         if provider is None:
             raise ProviderRouteError("provider_not_found")
-        route_model = record.value.model_policy.map_model(model)
+        requested = str(model or "").strip()
+        if not requested:
+            requested = str(
+                record.value.model_policy.default_model
+                or provider.value.default_model
+                or ""
+            ).strip()
+        if not requested:
+            if record.value.model_policy.allowed_models or provider.value.allowed_models:
+                raise ProviderValidationError("model is required by the route policy")
+            return ""
+        route_model = record.value.model_policy.map_model(requested)
         return provider.value.model_policy().map_model(route_model)
 
 
