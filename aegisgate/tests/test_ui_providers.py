@@ -11,7 +11,6 @@ from aegisgate.core import ui_control_audit
 from aegisgate.providers import api as provider_api
 from aegisgate.providers.resolver import reset_provider_resolver
 from aegisgate.storage.crypto import _fernet_instance
-from aegisgate.core.ui_etag import etag_for_bytes
 
 
 @pytest.fixture()
@@ -48,8 +47,9 @@ def test_provider_crud_masks_secret_and_uses_collection_cas(client: TestClient) 
     provider = created.json()["provider"]
     assert provider["credential"]["configured"] is False
     assert "secret" not in created.text.lower()
+    assert "api.example.test" not in created.text
 
-    secret_tag = etag_for_bytes(b"secret-provider-a:0")
+    secret_tag = '"absent"'
     credential = client.put(
         "/__ui__/api/providers/provider-a/credential",
         headers={"If-Match": secret_tag},
@@ -63,8 +63,52 @@ def test_provider_crud_masks_secret_and_uses_collection_cas(client: TestClient) 
     item = listed.json()["items"][0]
     assert item["credential"]["configured"] is True
     assert "super-secret-value" not in listed.text
+    assert "api.example.test" not in listed.text
     assert client.audits  # type: ignore[attr-defined]
     assert all("super-secret-value" not in str(event) for event in client.audits)  # type: ignore[attr-defined]
+
+
+def test_credential_delete_returns_absent_etag(client: TestClient) -> None:
+    provider_tag = client.get("/__ui__/api/providers").headers["etag"]
+    assert client.post(
+        "/__ui__/api/providers",
+        headers={"If-Match": provider_tag},
+        json={"id": "provider-a", "name": "Provider A", "adapter_type": "openai_compatible", "origin": "https://api.example.test"},
+    ).status_code == 201
+    assert client.put(
+        "/__ui__/api/providers/provider-a/credential",
+        headers={"If-Match": '"absent"'},
+        json={"scheme": "bearer", "value": "secret-value"},
+    ).status_code == 200
+    current = client.get("/__ui__/api/providers").json()["items"][0]["credential"]["etag"]
+    deleted = client.delete("/__ui__/api/providers/provider-a/credential", headers={"If-Match": current})
+    assert deleted.status_code == 200
+    assert deleted.headers["etag"] == '"absent"'
+    assert client.get("/__ui__/api/providers").json()["items"][0]["credential"]["configured"] is False
+
+
+def test_route_model_policy_uses_route_cas(client: TestClient) -> None:
+    provider_tag = client.get("/__ui__/api/providers").headers["etag"]
+    assert client.post(
+        "/__ui__/api/providers",
+        headers={"If-Match": provider_tag},
+        json={"id": "provider-a", "name": "Provider A", "adapter_type": "openai_compatible", "origin": "https://api.example.test"},
+    ).status_code == 201
+    route_tag = client.get("/__ui__/api/routes").headers["etag"]
+    assert client.post(
+        "/__ui__/api/routes",
+        headers={"If-Match": route_tag},
+        json={"id": "route-a", "token": "stable-token", "provider_id": "provider-a", "auth_mode": "no_auth"},
+    ).status_code == 201
+    current = client.get("/__ui__/api/routes/route-a/models")
+    assert current.status_code == 200
+    updated = client.put(
+        "/__ui__/api/routes/route-a/models",
+        headers={"If-Match": current.headers["etag"]},
+        json={"default_model": "fast", "aliases": {"friendly": "upstream-fast"}, "allowed_models": ["upstream-fast"]},
+    )
+    assert updated.status_code == 200, updated.text
+    assert client.get("/__ui__/api/routes/route-a/models").json()["aliases"] == {"friendly": "upstream-fast"}
 
 
 def test_provider_update_rejects_stale_etag(client: TestClient) -> None:

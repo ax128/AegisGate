@@ -44,6 +44,12 @@ def _collection_etag(records: list[StoredRecord[Any]]) -> str:
     return etag_for_bytes(payload.encode("utf-8"))
 
 
+def _secret_etag(secret_ref: str | None, metadata: Any | None) -> str:
+    if not secret_ref or metadata is None:
+        return ABSENT_ETAG
+    return etag_for_bytes(f"{secret_ref}:{metadata.version}".encode())
+
+
 def _if_match_or_error(request: Request, current_etag: str) -> JSONResponse | None:
     header = request.headers.get("if-match")
     if not if_match_is_specific(header):
@@ -62,13 +68,14 @@ def _safe_provider(record: StoredRecord[ProviderProfile], secrets_store: SecretS
         "id": profile.id,
         "name": profile.name,
         "adapter_type": profile.adapter_type,
-        "origin": profile.origin,
-        "path_prefix": profile.path_prefix,
         "enabled": profile.enabled,
         "default_model": profile.default_model,
         "model_count": len(profile.allowed_models),
         "security_profile_id": profile.security_profile_id,
-        "credential": SecretStore.public_metadata(metadata),
+        "credential": {
+            **SecretStore.public_metadata(metadata),
+            "etag": _secret_etag(profile.credential_ref, metadata),
+        },
         "version": profile.version,
         "etag": record.etag,
     }
@@ -148,7 +155,8 @@ def register_provider_routes(app: FastAPI) -> None:
         except Exception as exc:
             return _error_from_store(exc)
         write_control_audit(request, event="ui.provider.create", resource="provider", operation="create", result="ok", new_etag=created.etag, extra={"provider_id": created.value.id})
-        return JSONResponse(status_code=201, content={"ok": True, "status": "applied", "transaction_id": _transaction_id(), "provider": _safe_provider(created, secret_store)}, headers={"ETag": created.etag})
+        collection_etag = _collection_etag(store.list_providers())
+        return JSONResponse(status_code=201, content={"ok": True, "status": "applied", "transaction_id": _transaction_id(), "provider": _safe_provider(created, secret_store)}, headers={"ETag": collection_etag})
 
     @app.patch("/__ui__/api/providers/{provider_id}")
     async def providers_update(provider_id: str, request: Request) -> JSONResponse:
@@ -191,7 +199,7 @@ def register_provider_routes(app: FastAPI) -> None:
             return JSONResponse(status_code=404, content={"error": "not_found"})
         secret_ref = current.value.credential_ref or f"secret-{provider_id}"
         current_secret = secret_store.metadata(secret_ref)
-        current_etag = etag_for_bytes(f"{secret_ref}:{current_secret.version if current_secret else 0}".encode())
+        current_etag = _secret_etag(secret_ref, current_secret)
         conflict = _if_match_or_error(request, current_etag)
         if conflict is not None:
             return conflict
@@ -220,13 +228,13 @@ def register_provider_routes(app: FastAPI) -> None:
         if not secret_ref:
             return JSONResponse(content={"ok": True, "status": "applied", "configured": False})
         current_secret = secret_store.metadata(secret_ref)
-        current_etag = etag_for_bytes(f"{secret_ref}:{current_secret.version if current_secret else 0}".encode())
+        current_etag = _secret_etag(secret_ref, current_secret)
         conflict = _if_match_or_error(request, current_etag)
         if conflict is not None:
             return conflict
         secret_store.revoke(secret_ref)
         write_control_audit(request, event="ui.provider.credential.delete", resource="provider_secret", operation="delete", result="ok", extra={"provider_id": provider_id, "secret_ref": secret_ref})
-        return JSONResponse(content={"ok": True, "status": "applied", "configured": False}, headers={"ETag": current_etag})
+        return JSONResponse(content={"ok": True, "status": "applied", "configured": False}, headers={"ETag": ABSENT_ETAG})
 
     @app.post("/__ui__/api/providers/{provider_id}/probe")
     async def providers_probe(provider_id: str, request: Request) -> JSONResponse:
@@ -293,7 +301,8 @@ def register_provider_routes(app: FastAPI) -> None:
         except Exception as exc:
             return _error_from_store(exc)
         write_control_audit(request, event="ui.route.create", resource="route", operation="create", result="ok", new_etag=created.etag, extra={"route_id": created.value.id, "provider_id": created.value.provider_id})
-        return JSONResponse(status_code=201, content={"ok": True, "status": "applied", "transaction_id": _transaction_id(), **_safe_route(created, request)}, headers={"ETag": created.etag})
+        collection_etag = _collection_etag(store.list_routes())
+        return JSONResponse(status_code=201, content={"ok": True, "status": "applied", "transaction_id": _transaction_id(), **_safe_route(created, request)}, headers={"ETag": collection_etag})
 
     @app.patch("/__ui__/api/routes/{route_id}")
     async def routes_update(route_id: str, request: Request) -> JSONResponse:
