@@ -152,6 +152,22 @@ def decrypt_mapping(payload: str) -> dict[str, str]:
 
 
 _WHITELIST_KEY_PREFIX = "encwk:v1:"
+_SECRET_PREFIX = "encsec:v1:"
+
+
+def encrypt_secret(value: str) -> str:
+    """Encrypt a Provider secret without exposing it through the KV mapping API."""
+    if not value:
+        raise ValueError("secret value cannot be empty")
+    token = _get_fernet().encrypt(value.encode("utf-8")).decode("utf-8")
+    return f"{_SECRET_PREFIX}{token}"
+
+
+def decrypt_secret(value: str) -> str:
+    if not value or not value.startswith(_SECRET_PREFIX):
+        raise InvalidToken
+    token = value[len(_SECRET_PREFIX):]
+    return _get_fernet().decrypt(token.encode("utf-8")).decode("utf-8")
 
 
 def encrypt_whitelist_key(value: str) -> str:
