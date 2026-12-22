@@ -641,6 +641,7 @@
                 <label>凭据类型<select id="provider-secret-scheme" name="secret_scheme"><option value="bearer">Bearer Token</option><option value="x-api-key">X-API-Key</option><option value="api-key">API-Key</option></select></label>
                 <label>API Key / Bearer Token<input id="provider-secret" name="secret" type="password" autocomplete="new-password"></label>
                 <label>Route 鉴权模式<select id="provider-auth-mode" name="auth_mode"><option value="provider_managed">Provider 托管凭据</option><option value="legacy_passthrough">透传客户端凭据</option><option value="no_auth">不注入凭据</option></select></label>
+                <label>替换凭据<input id="provider-credential-replace" type="password" autocomplete="new-password"></label>
                 <div class="u-actions"><button class="btn-sm" type="submit">保存 Provider</button><button id="provider-refresh" class="btn-sm-ghost" type="button">刷新</button></div>
               </form>
               <div>
@@ -649,7 +650,7 @@
               </div>
             </div>
             <div class="provider-route-block">
-              <div class="token-toolbar"><h3>Gateway Routes</h3><div class="u-actions"><button id="provider-migration-check" class="btn-sm-ghost" type="button">检查 Legacy 迁移</button><button id="route-add" class="btn-sm" type="button">生成 Route</button></div></div>
+              <div class="token-toolbar"><h3>Gateway Routes</h3><div class="u-actions"><label>目标 Provider<select id="route-provider"></select></label><button id="provider-migration-check" class="btn-sm-ghost" type="button">检查 Legacy 迁移</button><button id="route-add" class="btn-sm" type="button">生成 Route</button></div></div>
               <div id="provider-migration-result" class="panel-desc"></div>
               <div class="token-table-wrap"><table class="token-table"><thead><tr><th scope="col">Provider</th><th scope="col">客户端 Base URL</th><th scope="col">鉴权模式</th><th scope="col">安全策略</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead><tbody id="provider-route-tbody"><tr><td colspan="6" class="token-table-empty">加载中…</td></tr></tbody></table></div>
               <form id="route-model-form" class="route-model-form hidden">

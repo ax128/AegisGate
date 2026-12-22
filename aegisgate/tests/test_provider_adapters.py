@@ -216,3 +216,21 @@ def test_model_for_uses_default_model_when_request_omits_model(tmp_path: Path) -
     )
     resolver = RouteResolver(store, enabled=True)
     assert resolver.model_for("model-route", None) == "provider-real"
+    store.create_provider(
+        ProviderProfile(
+            id="strict-models",
+            name="Strict",
+            adapter_type="openai_compatible",
+            origin="https://provider.example.test",
+            allowed_models=("provider-real",),
+        )
+    )
+    store.create_route(
+        RouteBinding(
+            id="strict-route",
+            client_token="strict-token",
+            provider_id="strict-models",
+        )
+    )
+    with pytest.raises(ProviderValidationError, match="required"):
+        resolver.model_for("strict-route", None)

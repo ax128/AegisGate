@@ -17,6 +17,8 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 - 已迁移 Token 在 Provider Route 禁用后回落到 legacy 映射；Provider 拒绝路径补记观测统计。
 - Provider 流式响应超过大小上限时中止连接，不再以不完整的成功响应结束。
 - Provider 控制库文档补充了路径解析、文件权限和 WAL 备份要求。
+- Provider 管理 API 不再返回上游 origin/path；探活要求具体 `If-Match`；清除凭据后可以重新写入。
+- 控制台生成 Route 时必须选择目标 Provider，并可替换已保存的凭据。
 
 ### Documentation（操作文档与现行实现对齐）
 

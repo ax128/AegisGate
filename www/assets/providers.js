@@ -67,6 +67,7 @@
       makeCell(row, item.enabled ? "启用" : "已禁用");
       const actions = makeCell(row, "", "u-actions");
       actions.appendChild(makeButton("探活", "btn-sm-ghost", function () { probeProvider(item.id); }));
+      actions.appendChild(makeButton("凭据", "btn-sm-ghost", function () { replaceCredential(item.id); }));
       actions.appendChild(makeButton(item.enabled ? "禁用" : "启用", "btn-sm-ghost", function () { toggleProvider(item.id); }));
       tbody.appendChild(row);
     });
@@ -112,7 +113,24 @@
       if (item.credential && item.credential.etag) AegisUI.etags.set(secretResource, item.credential.etag);
     });
     renderProviders();
+    renderProviderSelect();
     await loadRoutes();
+  }
+
+  function renderProviderSelect() {
+    const select = document.getElementById("route-provider");
+    if (!select) return;
+    const previous = select.value;
+    select.replaceChildren();
+    providers.forEach(function (item) {
+      const option = document.createElement("option");
+      option.value = item.id;
+      option.textContent = item.name || item.id;
+      select.appendChild(option);
+    });
+    if (previous && providers.some(function (item) { return item.id === previous; })) {
+      select.value = previous;
+    }
   }
 
   async function loadRoutes() {
@@ -174,7 +192,7 @@
     if (node) node.textContent = "探活中…";
     try {
       const result = await fetchJson(`/__ui__/api/providers/${encodeURIComponent(providerId)}/probe`, {
-        method: "POST", headers: { "x-aegis-ui-csrf": uiCsrfToken },
+        method: "POST", resource: `provider:${providerId}`, headers: { "x-aegis-ui-csrf": uiCsrfToken },
       });
       if (node) node.textContent = result.reachable ? `成功 · ${result.status_code || "—"}` : `失败 · ${result.reason || "connect_error"}`;
       AegisUI.toast(result.reachable ? "Provider 探活成功" : "Provider 不可达", result.reachable ? "ok" : "warn");
@@ -198,13 +216,36 @@
     }
   }
 
+  async function replaceCredential(providerId) {
+    const provider = providerById(providerId);
+    if (!provider) return;
+    const input = document.getElementById("provider-credential-replace");
+    const value = input ? input.value : "";
+    if (!value) {
+      AegisUI.toast("请先填写要替换的凭据", "warn");
+      return;
+    }
+    try {
+      await saveCredential(providerId, (provider.credential && provider.credential.scheme) || "bearer", value);
+      await loadProviders();
+      AegisUI.toast("Provider 凭据已更新", "ok");
+    } catch (error) {
+      handleWriteError(error, loadProviders, "Provider 凭据更新失败");
+    } finally {
+      if (input) input.value = "";
+    }
+  }
+
   async function createRoute() {
     const authMode = document.getElementById("provider-auth-mode").value;
-    const provider = providers.find(function (item) {
-      return item.enabled && (authMode !== "provider_managed" || (item.credential && item.credential.configured));
-    });
-    if (!provider) {
-      AegisUI.toast(authMode === "provider_managed" ? "请先创建并配置凭据的 Provider" : "请先创建启用中的 Provider", "warn");
+    const selectedId = (document.getElementById("route-provider") || {}).value;
+    const provider = providerById(selectedId);
+    if (!provider || !provider.enabled) {
+      AegisUI.toast("请先选择启用中的 Provider", "warn");
+      return;
+    }
+    if (authMode === "provider_managed" && !(provider.credential && provider.credential.configured)) {
+      AegisUI.toast("请先为所选 Provider 配置凭据", "warn");
       return;
     }
     try {

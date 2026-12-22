@@ -239,6 +239,9 @@ def register_provider_routes(app: FastAPI) -> None:
         current = store.get_provider(provider_id)
         if current is None:
             return JSONResponse(status_code=404, content={"error": "not_found"})
+        conflict = _if_match_or_error(request, current.etag)
+        if conflict is not None:
+            return conflict
         profile = current.value
         security = store.get_security_profile(profile.security_profile_id)
         security_profile = security.value if security else SecurityProfile(id=profile.security_profile_id)

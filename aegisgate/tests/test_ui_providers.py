@@ -165,6 +165,34 @@ def test_provider_probe_does_not_allow_private_target_by_default(client: TestCli
         headers={"If-Match": tag},
         json={"id": "private", "name": "Private", "adapter_type": "openai_compatible", "origin": "http://127.0.0.1:1"},
     ).status_code == 201
-    result = client.post("/__ui__/api/providers/private/probe")
+    provider_etag = client.get("/__ui__/api/providers").json()["items"][0]["etag"]
+    missing = client.post("/__ui__/api/providers/private/probe")
+    assert missing.status_code == 409
+    result = client.post("/__ui__/api/providers/private/probe", headers={"If-Match": provider_etag})
     assert result.status_code == 200
     assert result.json()["reachable"] is False
+
+
+def test_credential_can_be_reset_after_delete(client: TestClient) -> None:
+    tag = client.get("/__ui__/api/providers").headers["etag"]
+    assert client.post(
+        "/__ui__/api/providers",
+        headers={"If-Match": tag},
+        json={"id": "provider-a", "name": "Provider A", "adapter_type": "openai_compatible", "origin": "https://api.example.test"},
+    ).status_code == 201
+    assert client.put(
+        "/__ui__/api/providers/provider-a/credential",
+        headers={"If-Match": '"absent"'},
+        json={"scheme": "bearer", "value": "secret-one"},
+    ).status_code == 200
+    current = client.get("/__ui__/api/providers").json()["items"][0]["credential"]["etag"]
+    deleted = client.delete("/__ui__/api/providers/provider-a/credential", headers={"If-Match": current})
+    assert deleted.status_code == 200
+    reset = client.put(
+        "/__ui__/api/providers/provider-a/credential",
+        headers={"If-Match": deleted.headers["etag"]},
+        json={"scheme": "bearer", "value": "secret-two"},
+    )
+    assert reset.status_code == 200, reset.text
+    assert reset.json()["credential"]["configured"] is True
+    assert "secret-two" not in reset.text

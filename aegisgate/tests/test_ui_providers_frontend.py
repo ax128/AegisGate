@@ -14,6 +14,11 @@ def test_provider_panel_and_assets_are_registered() -> None:
     assert 'src="/__ui__/assets/providers.js"' in _HTML
     assert 'id="provider-secret"' in _HTML
     assert 'type="password"' in _HTML
+    assert 'id="route-provider"' in _HTML
+    assert 'id="provider-credential-replace"' in _HTML
+    assert "provider_id: provider.id" in _JS
+    assert "providerById(selectedId)" in _JS
+    assert 'input.value = ""' in _JS
     for endpoint in (
         "/__ui__/api/providers",
         "/__ui__/api/routes",
