@@ -2087,6 +2087,19 @@ tr.search-hidden { display: none; }
 .toast-err  { border-left: 3px solid var(--error); }
 .toast-err  .toast-icon { color: var(--error); }
 
+/* ─── Provider registry ───────────────────────────────────────────── */
+.provider-grid { display: grid; grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); gap: 1.25rem; align-items: start; }
+.provider-form { display: grid; gap: .65rem; padding: 1rem; border: 1px solid var(--border); border-radius: .75rem; background: var(--surface2); }
+.provider-form label { display: grid; gap: .25rem; font-size: .82rem; color: var(--muted); }
+.provider-form input { width: 100%; }
+.provider-route-block { margin-top: 1.25rem; }
+.provider-route-block h3, .provider-grid h3 { margin: 0 0 .65rem; }
+.provider-probe-result { white-space: nowrap; }
+.route-model-form { display: grid; gap: .65rem; margin-top: 1rem; padding: 1rem; border: 1px solid var(--border); border-radius: .75rem; }
+.route-model-form label { display: grid; gap: .25rem; font-size: .82rem; color: var(--muted); }
+.route-model-form input, .route-model-form textarea { width: 100%; }
+@media (max-width: 900px) { .provider-grid { grid-template-columns: 1fr; } }
+
 /* ─── Dialogs (replace window.alert / window.confirm) ────────────── */
 .dialog-overlay {
   position: fixed;

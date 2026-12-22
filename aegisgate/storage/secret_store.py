@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from aegisgate.providers.models import SecretMetadata, validate_secret_scheme
-from aegisgate.providers.store import ControlStore, StoredSecret
+from aegisgate.providers.store import ControlStore
 from aegisgate.storage.crypto import decrypt_secret, encrypt_secret
 
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Mapping, Protocol
+from typing import Mapping, Protocol
 from urllib.parse import urlparse
 
 from aegisgate.providers.models import AuthMode, ProviderProfile, ProviderValidationError

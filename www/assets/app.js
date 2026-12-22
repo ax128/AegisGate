@@ -557,6 +557,7 @@ const LAZY_PANEL_IDS = new Set([
   "request-redaction",
   "rules",
   "tokens",
+  "providers",
   "forwards",
   "docs",
   "keys",
@@ -636,6 +637,9 @@ function bootLazyPanels() {
   });
   registerPanelLoader("rules", function () { return loadRuleSections(); });
   registerPanelLoader("tokens", loadTokens);
+  registerPanelLoader("providers", function () {
+    return window.loadProviders ? window.loadProviders() : null;
+  });
   registerPanelLoader("forwards", loadForwards);
   registerPanelLoader("docs", function () {
     if (docsLoaded) return null;
