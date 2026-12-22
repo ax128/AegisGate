@@ -149,6 +149,7 @@ curl -X POST http://127.0.0.1:18080/__ui__/api/config \
 - **首次上手引导**：概览页给出「登录 → 注册上游 Token → 复制 Base URL」三步清单，未完成的那一步直接带动作按钮；已有 Token 或已配置 `AEGIS_UPSTREAM_BASE_URL` 时自动折叠
 - 查看服务状态、监听地址、安全级别、默认上游；概览页读取 `GET /__ui__/api/overview`，展示就绪状态、配置/规则代数和固定数量告警
 - **配置历史**：只显示字段名、来源和状态；回滚前确认字段摘要，不回显敏感值。回滚复用配置事务的锁、ETag 和 `pending_restart` / `degraded` 语义
+- **Provider 管理**：创建、编辑、禁用、删除 OpenAI-compatible Provider，写入或清除凭据，探活后生成 Gateway Route。详见 §4.5
 - 编辑运行参数，共 115 项，按 8 个分区呈现：基础设置、存储与保留、限额与超时、安全策略、访问控制、协议转换与路由、v2 代理、控制台
   - 侧栏顶部有**全局搜索**，一次过滤全部 8 个分区，无命中的分区连同导航项一起折叠；快捷键 `/` 聚焦当前可见分区的搜索框
   - 每个分区带搜索框；字段按用途分组，并标注对应的环境变量名与默认值
@@ -190,7 +191,7 @@ curl -X POST http://127.0.0.1:18080/__ui__/api/config \
 
 保存配置会写入运行时配置目录中的 `.env`（`AEGIS_CONFIG_DIR`，否则 `<cwd>/config/.env`）并触发热更新。配置页会显示当前解析到的配置目录和 `.env` 路径。有效值优先级与启动相同：进程环境变量 > `.env` > 默认值。被进程环境覆盖的字段在配置页只读；若请求仍提交这些字段，返回 `409 source_conflict` 且不写盘。控制台只提交本次变更字段。安全关键项在启动时固定（`hot_reload._IMMUTABLE_FIELDS`），热更新不会生效。这类字段在配置页上带 **需重启** 徽章，保存后页面会给出提示条和「重启网关」按钮，不再报告一次并未发生的热重载。
 
-配置页上可编辑、需要重启才生效的字段（即 `_IMMUTABLE_FIELDS` 的 26 项减去不在配置页开放的 `gateway_key`，共 25 项）：
+配置页上可编辑、需要重启才生效的字段（即 `_IMMUTABLE_FIELDS` 的 28 项减去不在配置页开放的 `gateway_key`，共 27 项）：
 
 - `AEGIS_SECURITY_LEVEL`（安全级别）
 - `AEGIS_ENFORCE_LOOPBACK_ONLY`（仅本机访问）
@@ -206,6 +207,7 @@ curl -X POST http://127.0.0.1:18080/__ui__/api/config \
 - `AEGIS_ENABLE_MAPPING_PRUNE_TASK`、`AEGIS_ENABLE_BUILTIN_COMPAT_TOKENS`（后台任务/启动注入）
 - `AEGIS_DOCKER_UPSTREAMS`、`AEGIS_ENABLE_LOCAL_PORT_ROUTING`（启动时上游/端口路由）
 - `AEGIS_COMPAT_MODEL_MAP_PATH`、`AEGIS_SECURITY_RULES_PATH`、`AEGIS_GW_TOKENS_PATH`、`AEGIS_GW_FORWARDS_PATH`（启动路径）
+- `AEGIS_ENABLE_PROVIDER_REGISTRY`、`AEGIS_PROVIDER_CONTROL_DB_PATH`（Provider 灰度开关与控制库路径）
 
 已写入 `.env` 但当前进程尚未采用的字段，会额外带 **待生效** 徽章，并显示 `.env` 中的新值而不是进程里的旧值。
 
@@ -289,6 +291,20 @@ curl -X POST http://127.0.0.1:18080/__ui__/api/tokens/probe \
 API：`GET/POST /__ui__/api/forwards`、`PATCH/DELETE /__ui__/api/forwards/{host}`、`POST /__ui__/api/forwards/probe`。写入走 ETag 乐观并发（§3.2）、CSRF 与审计（`ui_forward_create` / `ui_forward_update` / `ui_forward_delete`，记录 `upstream_base`、启用、暴露面、过滤开关，更新与删除另记改前的值 `previous`）；`If-Match` 在写锁内对着磁盘上的文件校验，改名是一次原子写入。规则文件无法解析、或 `AEGIS_ENABLE_REQUEST_HMAC_AUTH=true` 与转发同开时，写接口返回 `409 forward_table_locked`，需先手工修好或删除文件。校验与加载调用同一个 `validate_rule()`，所以控制台不会存进一个加载时会被拒的条目。
 
 注意：**本层不鉴权，只选目的地**——真实凭据是客户端自带、透传给上游的 `Authorization`；转发域名上的 `/v2/*`、`/relay/*` 一律透传，不受本面板开关控制。安全边界与 Caddy 示例见 [UPSTREAM-QUICKSTART.md](UPSTREAM-QUICKSTART.md)。
+
+### 4.5 Provider 管理面板
+
+Provider 控制面默认关闭。设置 `AEGIS_ENABLE_PROVIDER_REGISTRY=true` 并重启后，控制台「Provider 管理」才会注册管理 API，显式绑定的 Route 才会参与流量。关闭开关时，旧 Token、Host Forward 和默认上游保持原语义。
+
+操作顺序：
+
+1. 填写名称、Origin、Path Prefix，可选填默认模型和 API Key，保存 Provider。创建请求可同时写入 Secret；失败时不会留下半成品 Provider。
+2. 在列表中编辑 Origin、探活、禁用或删除。仍有 Route 绑定时不能删除 Provider。
+3. 用独立的凭据表单替换或清除 Secret。Secret 只提交一次，不进入 URL、localStorage 或列表回显。
+4. 选择目标 Provider 和鉴权模式后生成 Gateway Route。客户端只拿到 `<gateway-origin>/v1/__gw__/t/<token>`，看不到上游地址和 Secret。
+5. 「检查 Legacy 迁移」只读扫描旧 Token；确认目标 Provider 后可执行迁移。迁移保留原 Token 和 Gateway Base URL，不改写 `gw_tokens.json`。
+
+管理 API 均位于 `/__ui__/api/`，写入需要会话、CSRF 和具体 `If-Match`。控制台可以显示 origin 以便编辑；数据面客户端仍然只能看到 Gateway Base URL。
 
 ## 5. 安全说明
 

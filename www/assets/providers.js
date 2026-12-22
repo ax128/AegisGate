@@ -57,7 +57,7 @@
       const small = document.createElement("small");
       small.textContent = item.id || "";
       name.appendChild(small);
-      makeCell(row, "受控上游（地址不在客户端展示）");
+      makeCell(row, `${item.origin || ""}${item.path_prefix || ""}` || "未填写");
       const credential = item.credential && item.credential.configured
         ? `${item.credential.scheme || "configured"} · v${item.credential.version}` : "未配置";
       makeCell(row, credential);
@@ -66,9 +66,10 @@
       probe.id = `provider-probe-${item.id}`;
       makeCell(row, item.enabled ? "启用" : "已禁用");
       const actions = makeCell(row, "", "u-actions");
+      actions.appendChild(makeButton("编辑", "btn-sm-ghost", function () { editProvider(item.id); }));
       actions.appendChild(makeButton("探活", "btn-sm-ghost", function () { probeProvider(item.id); }));
-      actions.appendChild(makeButton("凭据", "btn-sm-ghost", function () { replaceCredential(item.id); }));
       actions.appendChild(makeButton(item.enabled ? "禁用" : "启用", "btn-sm-ghost", function () { toggleProvider(item.id); }));
+      actions.appendChild(makeButton("删除", "btn-sm-danger", function () { deleteProvider(item.id); }));
       tbody.appendChild(row);
     });
   }
@@ -113,12 +114,13 @@
       if (item.credential && item.credential.etag) AegisUI.etags.set(secretResource, item.credential.etag);
     });
     renderProviders();
-    renderProviderSelect();
+    renderProviderSelect("route-provider");
+    renderProviderSelect("provider-credential-target");
     await loadRoutes();
   }
 
-  function renderProviderSelect() {
-    const select = document.getElementById("route-provider");
+  function renderProviderSelect(selectId) {
+    const select = document.getElementById(selectId);
     if (!select) return;
     const previous = select.value;
     select.replaceChildren();
@@ -152,13 +154,43 @@
         body: JSON.stringify({ scheme: scheme, value: value }),
       });
     } finally {
-      const input = document.getElementById("provider-secret");
-      if (input) input.value = "";
+      clearSecretInputs();
     }
+  }
+
+  function clearSecretInputs() {
+    ["provider-secret", "provider-credential-replace"].forEach(function (id) {
+      const input = document.getElementById(id);
+      if (input) input.value = "";
+    });
+  }
+
+  function resetProviderForm() {
+    const form = document.getElementById("provider-form");
+    if (form) form.reset();
+    document.getElementById("provider-edit-id").value = "";
+    document.getElementById("provider-path-prefix").value = "/v1";
+    document.getElementById("provider-form-title").textContent = "新增 Provider";
+    document.getElementById("provider-form-cancel").classList.add("hidden");
+    clearSecretInputs();
+  }
+
+  function editProvider(providerId) {
+    const provider = providerById(providerId);
+    if (!provider) return;
+    document.getElementById("provider-edit-id").value = provider.id;
+    document.getElementById("provider-name").value = provider.name || "";
+    document.getElementById("provider-origin").value = provider.origin || "";
+    document.getElementById("provider-path-prefix").value = provider.path_prefix || "";
+    document.getElementById("provider-default-model").value = provider.default_model || "";
+    document.getElementById("provider-form-title").textContent = "编辑 Provider";
+    document.getElementById("provider-form-cancel").classList.remove("hidden");
+    document.getElementById("provider-credential-target").value = provider.id;
   }
 
   async function createProvider(event) {
     event.preventDefault();
+    const editId = document.getElementById("provider-edit-id").value.trim();
     const body = {
       name: document.getElementById("provider-name").value.trim(),
       origin: document.getElementById("provider-origin").value.trim(),
@@ -169,21 +201,26 @@
     const secretInput = document.getElementById("provider-secret");
     const secret = secretInput ? secretInput.value : "";
     try {
-      const result = await fetchJson("/__ui__/api/providers", {
-        method: "POST", resource: "providers", headers: csrfHeaders(), body: JSON.stringify(body),
-      });
-      const provider = result.provider;
-      if (secret && provider && provider.id) {
-        await saveCredential(provider.id, document.getElementById("provider-secret-scheme").value, secret);
+      if (editId) {
+        await fetchJson(`/__ui__/api/providers/${encodeURIComponent(editId)}`, {
+          method: "PATCH", resource: `provider:${editId}`, headers: csrfHeaders(), body: JSON.stringify(body),
+        });
+      } else {
+        if (secret) {
+          body.secret = secret;
+          body.scheme = document.getElementById("provider-secret-scheme").value;
+        }
+        await fetchJson("/__ui__/api/providers", {
+          method: "POST", resource: "providers", headers: csrfHeaders(), body: JSON.stringify(body),
+        });
       }
-      event.target.reset();
-      document.getElementById("provider-path-prefix").value = "/v1";
-      AegisUI.toast("Provider 已保存", "ok");
+      resetProviderForm();
+      AegisUI.toast(editId ? "Provider 已更新" : "Provider 已保存", "ok");
       await loadProviders();
     } catch (error) {
-      handleWriteError(error, loadProviders, "Provider 保存失败");
+      handleWriteError(error, loadProviders, editId ? "Provider 更新失败" : "Provider 保存失败");
     } finally {
-      if (secretInput) secretInput.value = "";
+      clearSecretInputs();
     }
   }
 
@@ -216,23 +253,65 @@
     }
   }
 
-  async function replaceCredential(providerId) {
+  async function replaceCredential(event) {
+    if (event) event.preventDefault();
+    const providerId = document.getElementById("provider-credential-target").value;
     const provider = providerById(providerId);
-    if (!provider) return;
     const input = document.getElementById("provider-credential-replace");
     const value = input ? input.value : "";
+    if (!provider) {
+      AegisUI.toast("请先选择 Provider", "warn");
+      return;
+    }
     if (!value) {
       AegisUI.toast("请先填写要替换的凭据", "warn");
       return;
     }
     try {
-      await saveCredential(providerId, (provider.credential && provider.credential.scheme) || "bearer", value);
+      await saveCredential(providerId, document.getElementById("provider-credential-scheme").value, value);
       await loadProviders();
       AegisUI.toast("Provider 凭据已更新", "ok");
     } catch (error) {
       handleWriteError(error, loadProviders, "Provider 凭据更新失败");
     } finally {
-      if (input) input.value = "";
+      clearSecretInputs();
+    }
+  }
+
+  async function clearCredential() {
+    const providerId = document.getElementById("provider-credential-target").value;
+    const provider = providerById(providerId);
+    if (!provider) {
+      AegisUI.toast("请先选择 Provider", "warn");
+      return;
+    }
+    const ok = await AegisUI.confirm({ title: "清除 Provider 凭据", message: "清除后，使用托管凭据的 Route 将无法访问上游。", confirmLabel: "清除" });
+    if (!ok) return;
+    try {
+      await fetchJson(`/__ui__/api/providers/${encodeURIComponent(providerId)}/credential`, {
+        method: "DELETE", resource: `provider-secret:${providerId}`, headers: { "x-aegis-ui-csrf": uiCsrfToken },
+      });
+      await loadProviders();
+      AegisUI.toast("Provider 凭据已清除", "ok");
+    } catch (error) {
+      handleWriteError(error, loadProviders, "Provider 凭据清除失败");
+    }
+  }
+
+  async function deleteProvider(providerId) {
+    const provider = providerById(providerId);
+    if (!provider) return;
+    const ok = await AegisUI.confirm({ title: "删除 Provider", message: "若仍有 Route 绑定，需要先删除对应 Route。", confirmLabel: "删除" });
+    if (!ok) return;
+    try {
+      await fetchJson(`/__ui__/api/providers/${encodeURIComponent(providerId)}`, {
+        method: "DELETE", resource: `provider:${providerId}`, headers: { "x-aegis-ui-csrf": uiCsrfToken },
+      });
+      if (document.getElementById("provider-edit-id").value === providerId) resetProviderForm();
+      await loadProviders();
+      AegisUI.toast("Provider 已删除", "ok");
+    } catch (error) {
+      handleWriteError(error, loadProviders, "Provider 删除失败");
     }
   }
 
@@ -327,10 +406,39 @@
     node.textContent = "Legacy 配置检查中…";
     try {
       const result = await fetchJson("/__ui__/api/provider-migration/check");
-      const count = (result.checks || []).reduce(function (total, check) { return total + Number(check.count || 0); }, 0);
-      node.textContent = count ? `发现 ${count} 项可迁移配置；迁移前请确认目标 Provider 与安全策略。` : "未发现可迁移的 Legacy 配置。";
+      const tokens = result.legacy_tokens || [];
+      const select = document.getElementById("provider-migration-token");
+      if (select) {
+        select.replaceChildren();
+        tokens.forEach(function (token) {
+          const option = document.createElement("option");
+          option.value = token;
+          option.textContent = token;
+          select.appendChild(option);
+        });
+      }
+      node.textContent = tokens.length ? `发现 ${tokens.length} 个 Legacy Token；迁移会保留原 Token 和 Gateway Base URL。` : "未发现可迁移的 Legacy Token。";
     } catch (error) {
       node.textContent = `Legacy 配置检查失败：${error.message}`;
+    }
+  }
+
+  async function applyMigration() {
+    const token = (document.getElementById("provider-migration-token") || {}).value;
+    const providerId = (document.getElementById("route-provider") || {}).value;
+    if (!token || !providerId) {
+      AegisUI.toast("请先检查 Legacy Token，并选择目标 Provider", "warn");
+      return;
+    }
+    try {
+      const result = await fetchJson("/__ui__/api/provider-migration/apply", {
+        method: "POST", resource: "routes", headers: csrfHeaders(),
+        body: JSON.stringify({ token: token, provider_id: providerId }),
+      });
+      await loadRoutes();
+      AegisUI.toast(`已迁移，Gateway Base URL：${result.base_url || ""}`, "ok");
+    } catch (error) {
+      handleWriteError(error, loadRoutes, "Legacy Token 迁移失败");
     }
   }
 
@@ -351,6 +459,12 @@
   document.addEventListener("DOMContentLoaded", function () {
     const form = document.getElementById("provider-form");
     if (form) form.addEventListener("submit", createProvider);
+    const cancel = document.getElementById("provider-form-cancel");
+    if (cancel) cancel.addEventListener("click", resetProviderForm);
+    const credentialForm = document.getElementById("provider-credential-form");
+    if (credentialForm) credentialForm.addEventListener("submit", replaceCredential);
+    const clearCredentialButton = document.getElementById("provider-credential-clear");
+    if (clearCredentialButton) clearCredentialButton.addEventListener("click", clearCredential);
     const refresh = document.getElementById("provider-refresh");
     if (refresh) refresh.addEventListener("click", function () { loadProviders().catch(function (error) { AegisUI.toast(error.message, "err"); }); });
     const addRoute = document.getElementById("route-add");
@@ -361,5 +475,7 @@
     if (modelCancel) modelCancel.addEventListener("click", function () { modelForm.classList.add("hidden"); });
     const migration = document.getElementById("provider-migration-check");
     if (migration) migration.addEventListener("click", checkMigration);
+    const migrationApply = document.getElementById("provider-migration-apply");
+    if (migrationApply) migrationApply.addEventListener("click", applyMigration);
   });
 })();

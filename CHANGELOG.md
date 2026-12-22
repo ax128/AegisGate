@@ -14,6 +14,13 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 - 新增独立 Provider 控制库、加密 Secret、RouteResolver、管理 API 和控制台面板。默认关闭 `AEGIS_ENABLE_PROVIDER_REGISTRY`，旧 Token、Forward 和默认上游保持原语义。
 - `AEGIS_DOCKER_UPSTREAMS` 只在当前进程注入，不再回写 `gw_tokens.json`。
 
+### Changed（Provider 控制台）
+
+- 控制台可编辑、删除 Provider，并用独立表单替换或清除凭据。创建 Provider 时可在同一请求写入 Secret，失败则回滚。
+- 管理 API 向已登录控制台返回 origin/path 以便编辑；数据面客户端仍只看到 Gateway Base URL。
+- 新增 `POST /__ui__/api/provider-migration/apply`，可把 Legacy Token 显式迁移为 Provider Route，并保留原 Token。
+- `WEBUI-QUICKSTART.md`、`README_zh.md` 和契约文档补上 Provider 面板、重启字段和迁移说明。
+
 ### Fixed（Provider Secret 版本）
 
 - 清除 Provider Secret 后再写入时，版本号按历史最大版本递增，避免与已吊销记录冲突。

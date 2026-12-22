@@ -17,7 +17,7 @@ AegisGate 是一个自托管的流水线式安全代理，专为保护 LLM API �
 - **Anthropic ↔ OpenAI 协议转换** — Token 级 `compat` 模式自动将 Anthropic `/v1/messages` 请求转为 OpenAI `/v1/responses` 格式，Claude Code / Anthropic SDK 无需改代码即可对接 OpenAI 兼容上游（GPT-5.4 等）
 - **MCP 与 Agent SKILL 支持** — 通过 Model Context Protocol 集成 Cursor、Claude Code、Codex、Windsurf 等 AI 编程 Agent
 - **Token 路由** — 通过单个网关路由请求到多个上游服务商，每个 Token 绑定独立的上游地址和白名单
-- **Web 管理控制台** — 内置管理界面，支持运行态概览、配置管理、配置历史与回滚、Token 管理、安全规则增删改查、密钥轮换、请求统计和审计检索
+- **Web 管理控制台** — 内置管理界面，支持运行态概览、配置管理、配置历史与回滚、Token 管理、Provider 管理、安全规则增删改查、密钥轮换、请求统计和审计检索
 - **灵活部署** — Docker Compose 一键部署，支持 SQLite/Redis/PostgreSQL 存储后端，Caddy TLS 终结
 
 > **快速开始：** stock `docker-compose.yml` 可在干净主机直接执行 `docker compose up -d --build`，默认使用 SQLite、不依赖 external network，也不会注入不可达的 Docker 上游；需要联调时选择 `docker-compose.integrations.<provider>.yml` 并只创建对应网络。网关运行在 18080 端口，管理界面登录页 `http://localhost:18080/__ui__/login`

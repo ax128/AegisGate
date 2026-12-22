@@ -13,7 +13,7 @@ from aegisgate.core.gateway_auth import _gateway_token_base_url
 from aegisgate.core.ui_control_audit import write_control_audit
 from aegisgate.core.ui_etag import ABSENT_ETAG, etag_for_bytes, etag_conflict_response, if_match_is_specific
 from aegisgate.providers.adapters import adapter_registry
-from aegisgate.providers.migration import check_legacy_sources
+from aegisgate.providers.migration import check_legacy_sources, migrate_legacy_token
 from aegisgate.providers.models import (
     AuthMode,
     ModelPolicy,
@@ -66,6 +66,8 @@ def _safe_provider(record: StoredRecord[ProviderProfile], secrets_store: SecretS
         "id": profile.id,
         "name": profile.name,
         "adapter_type": profile.adapter_type,
+        "origin": profile.origin,
+        "path_prefix": profile.path_prefix,
         "enabled": profile.enabled,
         "default_model": profile.default_model,
         "model_count": len(profile.allowed_models),
@@ -150,6 +152,19 @@ def register_provider_routes(app: FastAPI) -> None:
             if store.get_security_profile(profile.security_profile_id) is None:
                 store.create_security_profile(SecurityProfile(id=profile.security_profile_id))
             created = store.create_provider(profile)
+            secret_value = body.get("secret")
+            if secret_value:
+                try:
+                    secret_store.set(
+                        secret_ref=created.value.credential_ref or f"secret-{created.value.id}",
+                        scheme=str(body.get("scheme", "bearer")),
+                        value=str(secret_value),
+                        expected_version=None,
+                    )
+                except Exception:
+                    store.delete_provider(created.value.id, expected_version=created.value.version)
+                    raise
+                created = store.get_provider(created.value.id) or created
         except Exception as exc:
             return _error_from_store(exc)
         write_control_audit(request, event="ui.provider.create", resource="provider", operation="create", result="ok", new_etag=created.etag, extra={"provider_id": created.value.id})
@@ -368,3 +383,43 @@ def register_provider_routes(app: FastAPI) -> None:
     @app.get("/__ui__/api/provider-migration/check")
     async def provider_migration_check() -> JSONResponse:
         return JSONResponse(content=check_legacy_sources().to_payload())
+
+    @app.post("/__ui__/api/provider-migration/apply")
+    async def provider_migration_apply(request: Request) -> JSONResponse:
+        records = store.list_routes()
+        conflict = _if_match_or_error(request, _collection_etag(records))
+        if conflict is not None:
+            return conflict
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                return JSONResponse(status_code=400, content={"error": "invalid_json"})
+            token = str(body.get("token") or "").strip()
+            provider_id = str(body.get("provider_id") or "").strip()
+            provider = store.get_provider(provider_id)
+            if not token or provider is None:
+                return JSONResponse(status_code=400, content={"error": "invalid_migration"})
+            created = migrate_legacy_token(
+                token=token,
+                provider=provider.value,
+                control_store=store,
+            )
+        except ValueError as exc:
+            return JSONResponse(status_code=400, content={"error": "invalid_migration", "detail": str(exc)})
+        except Exception as exc:
+            return _error_from_store(exc)
+        write_control_audit(
+            request,
+            event="ui.provider.migration.apply",
+            resource="route",
+            operation="migrate",
+            result="ok",
+            new_etag=created.etag,
+            extra={"route_id": created.value.id, "provider_id": created.value.provider_id},
+        )
+        collection_etag = _collection_etag(store.list_routes())
+        return JSONResponse(
+            status_code=201,
+            content={"ok": True, "status": "applied", "transaction_id": _transaction_id(), **_safe_route(created, request)},
+            headers={"ETag": collection_etag},
+        )

@@ -16,8 +16,12 @@ def test_provider_panel_and_assets_are_registered() -> None:
     assert 'type="password"' in _HTML
     assert 'id="route-provider"' in _HTML
     assert 'id="provider-credential-replace"' in _HTML
+    assert 'id="provider-edit-id"' in _HTML
+    assert 'id="provider-migration-apply"' in _HTML
     assert "provider_id: provider.id" in _JS
     assert "providerById(selectedId)" in _JS
+    assert "editProvider" in _JS
+    assert "deleteProvider" in _JS
     assert 'input.value = ""' in _JS
     for endpoint in (
         "/__ui__/api/providers",
@@ -26,6 +30,7 @@ def test_provider_panel_and_assets_are_registered() -> None:
         "/probe",
         "/models",
         "/provider-migration/check",
+        "/provider-migration/apply",
     ):
         assert endpoint in _JS
 
@@ -43,5 +48,6 @@ def test_provider_secret_has_no_browser_persistence_or_dom_data_binding() -> Non
 def test_provider_ui_only_copies_gateway_base_url() -> None:
     assert "navigator.clipboard.writeText(item.base_url)" in _JS
     assert "upstream_base" not in _JS
-    assert "item.origin" not in _JS
+    assert "item.origin" in _JS
     assert "secret_value" not in _JS
+    assert "body.secret" in _JS
