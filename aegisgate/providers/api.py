@@ -62,8 +62,6 @@ def _safe_provider(record: StoredRecord[ProviderProfile], secrets_store: SecretS
         "id": profile.id,
         "name": profile.name,
         "adapter_type": profile.adapter_type,
-        "origin": profile.origin,
-        "path_prefix": profile.path_prefix,
         "enabled": profile.enabled,
         "default_model": profile.default_model,
         "model_count": len(profile.allowed_models),
@@ -226,13 +224,17 @@ def register_provider_routes(app: FastAPI) -> None:
             return conflict
         secret_store.revoke(secret_ref)
         write_control_audit(request, event="ui.provider.credential.delete", resource="provider_secret", operation="delete", result="ok", extra={"provider_id": provider_id, "secret_ref": secret_ref})
-        return JSONResponse(content={"ok": True, "status": "applied", "configured": False}, headers={"ETag": current_etag})
+        absent_etag = etag_for_bytes(f"{secret_ref}:0".encode())
+        return JSONResponse(content={"ok": True, "status": "applied", "configured": False}, headers={"ETag": absent_etag})
 
     @app.post("/__ui__/api/providers/{provider_id}/probe")
     async def providers_probe(provider_id: str, request: Request) -> JSONResponse:
         current = store.get_provider(provider_id)
         if current is None:
             return JSONResponse(status_code=404, content={"error": "not_found"})
+        conflict = _if_match_or_error(request, current.etag)
+        if conflict is not None:
+            return conflict
         profile = current.value
         security = store.get_security_profile(profile.security_profile_id)
         security_profile = security.value if security else SecurityProfile(id=profile.security_profile_id)
