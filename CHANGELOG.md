@@ -9,6 +9,11 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 
 ## [Unreleased]
 
+### Fixed（Provider Secret 版本）
+
+- 清除 Provider Secret 后再写入时，版本号按历史最大版本递增，避免与已吊销记录冲突。
+- 相对路径的 Provider 控制库跟随 `AEGIS_CONFIG_DIR`，数据库文件权限限制为 `0600`。
+
 ### Documentation（操作文档与现行实现对齐）
 
 - README、SKILL、UPSTREAM-QUICKSTART 改为默认 Compose 独立启动；外部上游只通过对应 overlay 启用。
