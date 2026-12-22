@@ -1321,22 +1321,6 @@ async def security_boundary_middleware(request: Request, call_next):
         # segments are rejected first so collapsing them cannot select a
         # different route from the one auth just allowed.
         request_path = str(request.scope.get("path") or "/")
-        if (
-            provider_security_profile is not None
-            and getattr(provider_security_profile, "public_exposure", "internal")
-            == "internal"
-            and not bool(boundary.get("client_is_internal"))
-        ):
-            logger.warning(
-                "boundary reject public Provider route profile=%s path=%s",
-                getattr(provider_security_profile, "id", "-"),
-                safe_path_for_log(request_path),
-            )
-            return await finish_drain(
-                "provider_route_public_restricted",
-                403,
-                "Provider route is restricted to internal clients",
-            )
         if _path_has_dot_segment(request_path):
             boundary["rejected_reason"] = "invalid_path"
             blocked = _blocked_response(
