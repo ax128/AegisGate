@@ -18,6 +18,7 @@ from fastapi import Request
 from aegisgate.config.settings import settings
 from aegisgate.util.ip_safety import (
     bound_connect_url,
+    resolve_all_ips,
     resolve_public_ips,
     request_host_header as _ip_request_host_header,
 )
@@ -42,6 +43,7 @@ _HOP_BY_HOP_HEADERS = {
 _REDACTION_WHITELIST_HEADER = "x-aegis-redaction-whitelist"
 _TRACE_REQUEST_ID_HEADER = "x-aegis-request-id"
 _UPSTREAM_SOURCE_HEADER = "x-aegis-upstream-source"
+_PROVIDER_ALLOW_PRIVATE_HEADER = "x-aegis-provider-allow-private"
 # Host-forwarding switches, injected from the middleware scope only (the client's
 # own copies are stripped below): the rule's host, and a snapshot of the per-filter
 # overrides of the rule the request was admitted under.
@@ -49,6 +51,7 @@ _FORWARD_HOST_HEADER = "x-aegis-forward-host"
 _FORWARD_OVERRIDES_HEADER = "x-aegis-forward-overrides"
 _NO_FORWARD_OVERRIDES = "-"
 _SCOPE_UPSTREAM_SOURCE = "scope"
+_PROVIDER_UPSTREAM_SOURCE = "provider"
 _CLIENT_UPSTREAM_SOURCE = "client"
 _upstream_async_client: httpx.AsyncClient | None = None
 _upstream_client_lock = asyncio.Lock()
@@ -149,11 +152,14 @@ async def _resolve_public_upstream_ips(
 
 async def _validate_client_upstream_base(
     upstream_base: str,
+    *,
+    allow_private: bool = False,
 ) -> tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, ...]:
-    """Validate upstream base and return resolved IPs for DNS pinning."""
+    """Validate an upstream and return resolved IPs for DNS pinning."""
     parsed = urlparse(upstream_base)
     hostname = (parsed.hostname or "").strip().lower()
-    resolved, error = await resolve_public_ips(hostname)
+    resolver = resolve_all_ips if allow_private else resolve_public_ips
+    resolved, error = await resolver(hostname)
     if error is not None:
         raise ValueError(error)
     return resolved
@@ -214,6 +220,8 @@ def _effective_gateway_headers(request: Request) -> dict[str, str]:
     _strip = {
         _UPSTREAM_SOURCE_HEADER,
         _UPSTREAM_SOURCE_HEADER.replace("-", "_"),
+        _PROVIDER_ALLOW_PRIVATE_HEADER,
+        _PROVIDER_ALLOW_PRIVATE_HEADER.replace("-", "_"),
         _REDACTION_WHITELIST_HEADER,
         _REDACTION_WHITELIST_HEADER.replace("-", "_"),
         "x-aegis-filter-mode",
@@ -260,6 +268,21 @@ def _effective_gateway_headers(request: Request) -> dict[str, str]:
     injected_filter_mode = request.scope.get("aegis_filter_mode")
     if injected_filter_mode:
         headers["x-aegis-filter-mode"] = injected_filter_mode
+    provider_route_id = request.scope.get("aegis_provider_route_id")
+    if isinstance(provider_route_id, str) and provider_route_id:
+        from aegisgate.providers.resolver import get_provider_resolver
+
+        # Provider targets are validated and DNS-pinned in the same path as
+        # client-supplied targets. The allow-private decision comes only from
+        # the resolved SecurityProfile, never from a client header.
+        headers[_UPSTREAM_SOURCE_HEADER] = _PROVIDER_UPSTREAM_SOURCE
+        profile = request.scope.get("aegis_provider_security_profile")
+        if bool(getattr(profile, "allow_private_target", False)):
+            headers[_PROVIDER_ALLOW_PRIVATE_HEADER] = "true"
+
+        # The resolver removes client credentials before injecting the selected
+        # Provider Secret. Plaintext is never logged or serialized by this path.
+        headers = get_provider_resolver().outbound_headers(provider_route_id, headers)
     # H-21: Inject a short token hash so inner handlers can namespace session_ids
     # per authenticated token, preventing cross-session forgery.
     injected_token = str(request.scope.get("aegis_gateway_token") or "").strip()
@@ -283,15 +306,23 @@ async def _resolve_upstream_base(
     if raw.strip():
         normalized = _normalize_upstream_base(raw)
         source = _header_value(headers, _UPSTREAM_SOURCE_HEADER).strip().lower()
-        if source != _SCOPE_UPSTREAM_SOURCE:
-            resolved_ips = await _validate_client_upstream_base(normalized)
-            if resolved_ips:
-                parsed = urlparse(normalized)
-                connect_urls = tuple(
-                    bound_connect_url(parsed, addr) for addr in resolved_ips
-                )
-                host_hdr = _ip_request_host_header(parsed)
-                return normalized, connect_urls, host_hdr
+        if source == _SCOPE_UPSTREAM_SOURCE:
+            return normalized, (), ""
+        allow_private = source == _PROVIDER_UPSTREAM_SOURCE and (
+            _header_value(headers, _PROVIDER_ALLOW_PRIVATE_HEADER).strip().lower()
+            == "true"
+        )
+        resolved_ips = await _validate_client_upstream_base(
+            normalized,
+            allow_private=allow_private,
+        )
+        if resolved_ips:
+            parsed = urlparse(normalized)
+            connect_urls = tuple(
+                bound_connect_url(parsed, addr) for addr in resolved_ips
+            )
+            host_hdr = _ip_request_host_header(parsed)
+            return normalized, connect_urls, host_hdr
         return normalized, (), ""
     # Without an x-upstream-base, fall back to the default upstream
     # (e.g. AEGIS_UPSTREAM_BASE_URL=http://localhost:8317/v1)
@@ -324,7 +355,18 @@ def _build_upstream_url(request_path: str, upstream_base: str) -> str:
     # the upstream base. Callers already turn ValueError into HTTP 400.
     if any(segment in {".", ".."} for segment in unquote(route_path).split("/")):
         raise ValueError("invalid_path")
-    url = f"{upstream_base}{route_path}"
+    # A configured API base such as ``https://provider.example/v1`` and the
+    # handler path ``/v1/chat/completions`` describe the same prefix.  Avoid
+    # producing the historical ``/v1/v1`` duplicate while preserving arbitrary
+    # non-v1 prefixes and root legacy bases.
+    normalized_base = upstream_base.rstrip("/")
+    parsed_base = urlparse(normalized_base)
+    base_path = (parsed_base.path or "").rstrip("/")
+    if base_path and route_path == base_path:
+        route_path = "/"
+    elif base_path and route_path.startswith(base_path + "/"):
+        route_path = route_path[len(base_path):]
+    url = f"{normalized_base}{route_path}"
     if query:
         return f"{url}?{query}"
     return url

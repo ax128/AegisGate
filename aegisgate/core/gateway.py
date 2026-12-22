@@ -117,6 +117,7 @@ from aegisgate.core.gateway_ui_routes import (  # noqa: F401
     _ui_bootstrap_payload,
 )
 
+from aegisgate.providers.resolver import ProviderRouteError, get_provider_resolver
 from aegisgate.core.gw_tokens import (
     find_token as gw_tokens_find_token,
     get as gw_tokens_get,
@@ -703,7 +704,66 @@ class GWTokenRewriteMiddleware:
                 await response(scope, receive, send)
                 return
 
+        provider_route = None
+        provider_reject: ProviderRouteError | None = None
+        if settings.enable_provider_registry:
+            try:
+                provider_route = get_provider_resolver().resolve_token(token)
+            except ProviderRouteError as exc:
+                provider_reject = exc
+
         mapping = gw_tokens_get(token)
+        if provider_reject is not None:
+            disabled = provider_reject.code in {"provider_disabled", "route_disabled"}
+            if disabled and mapping:
+                logger.warning(
+                    "provider route disabled; falling back to legacy token=%s reason=%s",
+                    mask_for_log(token),
+                    provider_reject.code,
+                )
+                provider_route = None
+            else:
+                logger.warning(
+                    "provider route rejected token=%s reason=%s",
+                    mask_for_log(token),
+                    provider_reject.code,
+                )
+                status_code = 503 if disabled else 403
+                with trace_span(
+                    "gateway.request",
+                    http_method=method,
+                    http_route=route_label,
+                ) as span:
+                    response = JSONResponse(
+                        status_code=status_code,
+                        content={
+                            "error": "provider_route_unavailable",
+                            "code": provider_reject.code,
+                        },
+                    )
+                    _record_request_observability(
+                        method=method,
+                        route_label=route_label,
+                        started_at=started_at,
+                        status_code=response.status_code,
+                        reject_reason="provider_route_unavailable",
+                        span=span,
+                    )
+                    _observe_closed_stats(
+                        route_label=route_label,
+                        started_at=started_at,
+                        status_code=response.status_code,
+                        reject_reason="provider_route_unavailable",
+                    )
+                    await response(scope, receive, send)
+                    return
+        if provider_route is not None:
+            mapping = {
+                "upstream_base": provider_route.upstream_base,
+                "whitelist_key": [],
+                "provider_route_id": provider_route.route.id,
+                "model_map": provider_route.model_map,
+            }
         if not mapping:
             logger.warning(
                 "gw_token not found token=%s path=%s", mask_for_log(token), safe_path_for_log(path)
@@ -869,6 +929,11 @@ class GWTokenRewriteMiddleware:
                         rest,
                     )
 
+        if provider_route is not None and filter_mode == "passthrough":
+            # Provider routes never inherit the legacy filter bypass. A
+            # SecurityProfile may tighten the baseline but cannot disable it.
+            filter_mode = "redact"
+
         # Reject before concatenation. A rest of ``..`` or ``%2e%2e`` rewrites
         # to a path httpx then normalizes out of the upstream base.
         if rest and _token_rest_has_dot_segment(rest):
@@ -965,6 +1030,11 @@ class GWTokenRewriteMiddleware:
         new_scope["aegis_upstream_base"] = ub
         new_scope["aegis_redaction_whitelist_keys"] = wk
         new_scope["aegis_filter_mode"] = filter_mode  # None | "redact" | "passthrough"
+        if provider_route is not None:
+            new_scope["aegis_provider_route_id"] = provider_route.route.id
+            new_scope["aegis_provider_route"] = provider_route
+            new_scope["aegis_provider_model_map"] = provider_route.model_map
+            new_scope["aegis_provider_security_profile"] = provider_route.security_profile
         # Protocol compatibility layer
         compat = mapping.get("compat")
         if compat:
@@ -1116,8 +1186,68 @@ def _ui_network_allowed_after_xff_downgrade(request: Request) -> tuple[str, bool
     return client_ip, allowed
 
 
+def _apply_provider_response_limit(
+    response: Response,
+    *,
+    provider_security_profile: object | None,
+    boundary: dict[str, object],
+) -> Response:
+    """Apply a Provider response cap without changing legacy routes."""
+    max_bytes = int(getattr(provider_security_profile, "max_response_bytes", 0) or 0)
+    if max_bytes <= 0:
+        return response
+
+    body = getattr(response, "body", None)
+    if isinstance(body, (bytes, bytearray, memoryview)) and len(body) > max_bytes:
+        boundary["rejected_reason"] = "provider_response_too_large"
+        return _blocked_response(
+            status_code=502,
+            reason="provider_response_too_large",
+            detail="Provider response exceeded the configured size limit",
+        )
+
+    declared_length = str(response.headers.get("content-length") or "").strip()
+    if declared_length:
+        try:
+            if int(declared_length) > max_bytes:
+                boundary["rejected_reason"] = "provider_response_too_large"
+                return _blocked_response(
+                    status_code=502,
+                    reason="provider_response_too_large",
+                    detail="Provider response exceeded the configured size limit",
+                )
+        except ValueError:
+            pass
+
+    iterator = getattr(response, "body_iterator", None)
+    if iterator is None:
+        return response
+
+    async def _limited_body():
+        total = 0
+        async for chunk in iterator:
+            if isinstance(chunk, memoryview):
+                chunk_size = len(chunk)
+            elif isinstance(chunk, (bytes, bytearray)):
+                chunk_size = len(chunk)
+            else:
+                chunk_size = len(str(chunk).encode("utf-8"))
+            if total + chunk_size > max_bytes:
+                boundary["rejected_reason"] = "provider_response_too_large"
+                # Abort the stream instead of ending a 200 response early.
+                raise RuntimeError("provider_response_too_large")
+            total += chunk_size
+            yield chunk
+
+    if "content-length" in response.headers:
+        del response.headers["content-length"]
+    response.body_iterator = _limited_body()
+    return response
+
+
 @app.middleware("http")
 async def security_boundary_middleware(request: Request, call_next):
+    provider_security_profile = request.scope.get("aegis_provider_security_profile")
     boundary: dict[str, object] = {
         "loopback_only": settings.enforce_loopback_only,
         "auth_required": settings.enable_request_hmac_auth,
@@ -1191,9 +1321,22 @@ async def security_boundary_middleware(request: Request, call_next):
                 effective_max_body_bytes = max(
                     effective_max_body_bytes, forward_max_body_bytes
                 )
+        provider_max_body_bytes = int(
+            getattr(provider_security_profile, "max_request_bytes", 0) or 0
+        )
+        if provider_max_body_bytes > 0:
+            effective_max_body_bytes = min(
+                effective_max_body_bytes, provider_max_body_bytes
+            )
         boundary["max_request_body_bytes"] = effective_max_body_bytes
 
         def finish(response: Response) -> Response:
+            if provider_security_profile is not None:
+                response = _apply_provider_response_limit(
+                    response,
+                    provider_security_profile=provider_security_profile,
+                    boundary=boundary,
+                )
             reject_reason = boundary.get("rejected_reason")
             if isinstance(reject_reason, str) and is_forward_request:
                 # A passthrough request refused here never reaches the route that

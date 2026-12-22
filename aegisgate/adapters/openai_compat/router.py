@@ -109,6 +109,8 @@ from aegisgate.adapters.openai_compat.upstream import (
 )
 from aegisgate.config.settings import settings
 from aegisgate.config.security_rules import is_low_false_positive_route, load_security_rules
+from aegisgate.providers.models import ProviderValidationError
+from aegisgate.providers.resolver import ProviderRouteError, get_provider_resolver
 from aegisgate.adapters.openai_compat.sanitize import (  # noqa: F401 — re-exports
     _MAX_REDACTION_HIT_LOG_ITEMS,
     _MEDIA_LOCATOR_FIELDS,
@@ -1999,6 +2001,45 @@ def _request_target_path(request: Request, *, fallback_path: str | None = None) 
     if query:
         return f"{base_path}?{query}"
     return base_path
+
+
+def _apply_provider_model_policy(
+    payload: dict[str, Any], request: Request
+) -> dict[str, Any] | JSONResponse:
+    """Apply the resolved Provider model policy exactly once per request."""
+    route_id = request.scope.get("aegis_provider_route_id")
+    if not isinstance(route_id, str) or not route_id:
+        return payload
+    if request.scope.get("aegis_provider_model_applied"):
+        return payload
+
+    raw_model = payload.get("model")
+    try:
+        mapped_model = get_provider_resolver().model_for(
+            route_id, None if raw_model is None else str(raw_model)
+        )
+    except ProviderValidationError as exc:
+        return JSONResponse(
+            status_code=400,
+            content={"error": "provider_model_not_allowed", "detail": str(exc)},
+        )
+    except ProviderRouteError as exc:
+        status = 503 if exc.code in {"provider_disabled", "route_disabled"} else 403
+        return JSONResponse(
+            status_code=status,
+            content={"error": "provider_route_unavailable", "code": exc.code},
+        )
+
+    request.scope["aegis_provider_model_applied"] = True
+    if not mapped_model:
+        return payload
+    updated = dict(payload)
+    updated["model"] = mapped_model
+    # The Messages→Responses compatibility converter also reads this legacy
+    # scope key. Make it an identity map after Provider policy has run so the
+    # mapped model is not transformed a second time.
+    request.scope["aegis_model_map"] = {mapped_model: mapped_model}
+    return updated
 
 
 def _needs_confirmation(ctx: RequestContext) -> bool:
@@ -7109,6 +7150,10 @@ async def _execute_multipart_once(
 
 @router.post("/chat/completions")
 async def chat_completions(payload: dict, request: Request):
+    policy_result = _apply_provider_model_policy(payload, request)
+    if isinstance(policy_result, JSONResponse):
+        return policy_result
+    payload = policy_result
     rollout_key = _chat_entrypoint_rollout_key(payload)
     if _forwarding_kernel_rollout_is_live(rollout_key):
         intent = classify_forwarding_intent(
@@ -7189,6 +7234,10 @@ async def chat_completions(payload: dict, request: Request):
 
 @router.post("/responses")
 async def responses(payload: dict, request: Request):
+    policy_result = _apply_provider_model_policy(payload, request)
+    if isinstance(policy_result, JSONResponse):
+        return policy_result
+    payload = policy_result
     rollout_key = _responses_entrypoint_rollout_key(payload)
     should_redirect_to_chat = _legacy_responses_redirects_to_chat(payload)
     if _forwarding_kernel_rollout_is_live(rollout_key):
@@ -7302,6 +7351,10 @@ async def messages(payload: dict, request: Request):
       Messages → Chat Completions conversion → forward upstream → response converted back to
       Messages format.
     """
+    policy_result = _apply_provider_model_policy(payload, request)
+    if isinstance(policy_result, JSONResponse):
+        return policy_result
+    payload = policy_result
     _log_request_if_debug(request, payload, "/v1/messages")
     boundary = getattr(request.state, "security_boundary", {})
     gateway_headers = _effective_gateway_headers(request)
@@ -7522,6 +7575,10 @@ async def images_variations(request: Request):
 
 @router.post("/{subpath:path}")
 async def generic_provider_proxy(subpath: str, payload: dict, request: Request):
+    policy_result = _apply_provider_model_policy(payload, request)
+    if isinstance(policy_result, JSONResponse):
+        return policy_result
+    payload = policy_result
     normalized = subpath.strip("/")
     route_base_path = f"/v1/{normalized}" if normalized else "/v1"
     route_path = _request_target_path(request, fallback_path=route_base_path)

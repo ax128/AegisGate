@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import hmac
+from collections.abc import AsyncIterable
+from typing import Any
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from aegisgate.adapters.openai_compat.router import (
     _execute_chat_once,
@@ -52,8 +54,22 @@ def _relay_to_chat_payload(payload: dict) -> dict:
     return mapped
 
 
+def _relay_stream_response(result: Any) -> Response:
+    if isinstance(result, Response):
+        return result
+    if isinstance(result, AsyncIterable) or hasattr(result, "__aiter__"):
+        return StreamingResponse(
+            result,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+    if isinstance(result, dict):
+        return JSONResponse(content=result)
+    return JSONResponse(content={"result": result})
+
+
 @router.post("/generate")
-async def relay_generate(payload: dict, request: Request):
+async def relay_generate(payload: dict, request: Request) -> Response:
     headers = _effective_gateway_headers(request)
     upstream_base = (
         _header_value(headers, settings.upstream_base_header) or ""
@@ -92,15 +108,16 @@ async def relay_generate(payload: dict, request: Request):
     )
 
     if bool(mapped_payload.get("stream")):
-        return await _execute_chat_stream_once(
+        result = await _execute_chat_stream_once(
             payload=mapped_payload,
             request_headers=headers,
             request_path="/v1/chat/completions",
             boundary=boundary,
             forced_upstream_base=None,
         )
+        return _relay_stream_response(result)
 
-    return await _execute_chat_once(
+    result = await _execute_chat_once(
         payload=mapped_payload,
         request_headers=headers,
         request_path="/v1/chat/completions",
@@ -108,3 +125,4 @@ async def relay_generate(payload: dict, request: Request):
         skip_confirmation=False,
         forced_upstream_base=None,
     )
+    return _relay_stream_response(result)
