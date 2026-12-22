@@ -116,6 +116,7 @@ from aegisgate.core.gateway_ui_routes import (  # noqa: F401
     register_ui_routes,
     _ui_bootstrap_payload,
 )
+from aegisgate.providers.api import register_provider_routes
 
 from aegisgate.providers.resolver import ProviderRouteError, get_provider_resolver
 from aegisgate.core.gw_tokens import (
@@ -2190,6 +2191,8 @@ async def gw_unregister(request: Request) -> JSONResponse:
 # Register UI routes
 # ---------------------------------------------------------------------------
 register_ui_routes(app)
+if settings.enable_provider_registry:
+    register_provider_routes(app)
 
 
 # Backward-compat aliases for functions that tests call directly.
