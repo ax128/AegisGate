@@ -2014,12 +2014,10 @@ def _apply_provider_model_policy(
         return payload
 
     raw_model = payload.get("model")
-    if raw_model is None:
-        request.scope["aegis_provider_model_applied"] = True
-        return payload
-
     try:
-        mapped_model = get_provider_resolver().model_for(route_id, str(raw_model))
+        mapped_model = get_provider_resolver().model_for(
+            route_id, None if raw_model is None else str(raw_model)
+        )
     except ProviderValidationError as exc:
         return JSONResponse(
             status_code=400,
@@ -2033,6 +2031,8 @@ def _apply_provider_model_policy(
         )
 
     request.scope["aegis_provider_model_applied"] = True
+    if not mapped_model:
+        return payload
     updated = dict(payload)
     updated["model"] = mapped_model
     # The Messages→Responses compatibility converter also reads this legacy
@@ -7575,6 +7575,10 @@ async def images_variations(request: Request):
 
 @router.post("/{subpath:path}")
 async def generic_provider_proxy(subpath: str, payload: dict, request: Request):
+    policy_result = _apply_provider_model_policy(payload, request)
+    if isinstance(policy_result, JSONResponse):
+        return policy_result
+    payload = policy_result
     normalized = subpath.strip("/")
     route_base_path = f"/v1/{normalized}" if normalized else "/v1"
     route_path = _request_target_path(request, fallback_path=route_base_path)
