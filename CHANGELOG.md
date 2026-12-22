@@ -16,6 +16,7 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 - Provider 模型允许列表覆盖 generic proxy；请求未带模型时使用 Route/Provider 默认模型。
 - 已迁移 Token 在 Provider Route 禁用后回落到 legacy 映射；Provider 拒绝路径补记观测统计。
 - Provider 流式响应超过大小上限时中止连接，不再以不完整的成功响应结束。
+- Provider 控制库文档补充了路径解析、文件权限和 WAL 备份要求。
 
 ### Documentation（操作文档与现行实现对齐）
 
