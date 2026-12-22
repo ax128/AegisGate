@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -16,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Generic, TypeVar
 
+from aegisgate.config.paths import config_dir
 from aegisgate.config.settings import settings
 from aegisgate.providers.models import (
     ModelPolicy,
@@ -27,6 +29,18 @@ from aegisgate.providers.models import (
 )
 
 T = TypeVar("T")
+
+
+def _resolve_control_db_path(configured: str | Path) -> Path:
+    """Resolve the control DB beside runtime config, honouring AEGIS_CONFIG_DIR."""
+    path = Path(configured).expanduser()
+    if path.is_absolute():
+        return path
+    parts = path.parts
+    if parts and parts[0] == "config":
+        relative = Path(*parts[1:]) if len(parts) > 1 else Path()
+        return (config_dir() / relative).resolve()
+    return (config_dir() / path).resolve()
 
 
 class ControlStoreError(RuntimeError):
@@ -67,12 +81,11 @@ class ControlStore:
 
     def __init__(self, db_path: str | Path | None = None) -> None:
         configured = db_path if db_path is not None else settings.provider_control_db_path
-        self.db_path = Path(configured).expanduser()
-        if not self.db_path.is_absolute():
-            self.db_path = (Path.cwd() / self.db_path).resolve()
+        self.db_path = _resolve_control_db_path(configured)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._init_db()
+        self._restrict_db_files()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=5.0)
@@ -80,7 +93,20 @@ class ControlStore:
         conn.execute("PRAGMA busy_timeout=5000")
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=FULL")
+        self._restrict_db_files()
         return conn
+
+    def _restrict_db_files(self) -> None:
+        for candidate in (
+            self.db_path,
+            Path(f"{self.db_path}-wal"),
+            Path(f"{self.db_path}-shm"),
+        ):
+            try:
+                if candidate.exists():
+                    os.chmod(candidate, 0o600)
+            except OSError:
+                pass
 
     def _init_db(self) -> None:
         with self._lock, self._connect() as conn:
@@ -340,14 +366,20 @@ class ControlStore:
             raise ControlStoreError("secret ciphertext cannot be empty")
         with self._lock, self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT * FROM secret_versions WHERE secret_ref=? AND revoked_at IS NULL ORDER BY version DESC LIMIT 1",
+            active = conn.execute(
+                "SELECT version FROM secret_versions WHERE secret_ref=? AND revoked_at IS NULL ORDER BY version DESC LIMIT 1",
                 (secret_ref,),
             ).fetchone()
-            current_version = int(row["version"]) if row else 0
-            if expected_version is not None and current_version != expected_version:
+            active_version = int(active["version"]) if active else 0
+            if expected_version is not None and active_version != expected_version:
                 raise ControlStoreConflict("secret", secret_ref)
-            version = current_version + 1
+            # Version numbers stay monotonic across revoke so a later write
+            # cannot collide with a retained historical row.
+            historical = conn.execute(
+                "SELECT COALESCE(MAX(version), 0) AS version FROM secret_versions WHERE secret_ref=?",
+                (secret_ref,),
+            ).fetchone()
+            version = int(historical["version"]) + 1
             conn.execute(
                 "INSERT INTO secret_versions(secret_ref,version,scheme,ciphertext,key_version,created_at,revoked_at) VALUES(?,?,?,?,?,?,NULL)",
                 (secret_ref, version, scheme, ciphertext, key_version, int(time.time())),
