@@ -2083,7 +2083,8 @@ async def gw_unregister(request: Request) -> JSONResponse:
 # Register UI routes
 # ---------------------------------------------------------------------------
 register_ui_routes(app)
-register_provider_routes(app)
+if settings.enable_provider_registry:
+    register_provider_routes(app)
 
 
 # Backward-compat aliases for functions that tests call directly.
