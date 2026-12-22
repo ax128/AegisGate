@@ -334,7 +334,64 @@ ui.restart.request
 
 ---
 
-## 10. 后续阶段接口
+## 10. Provider 控制面契约（Provider WebUI PR-0）
+
+Provider 配置是独立控制面，不复用 `KVStore` 脱敏映射表，也不双写
+`gw_tokens.json`、`gw_forwards.json` 或 `.env`。Provider Route 只在
+`AEGIS_ENABLE_PROVIDER_REGISTRY=true` 且存在显式绑定时参与流量；旧 Token、Host
+Forward、`AEGIS_UPSTREAM_BASE_URL` 和 Gateway Base URL 保持原语义。
+
+### 10.1 不可变兼容契约
+
+- 客户端地址继续是 `<gateway-origin>/v1/__gw__/t/<token>`。
+- Provider URL、路径、Secret 和完整上游错误永不返回给客户端。
+- Legacy fallback 顺序为：Provider RouteBinding → legacy Token → legacy Host Forward → 默认上游。
+- Legacy Token 的 token 字符串和 `/v1/__gw__/t/` 路径不得因 Provider 迁移改变。
+- `upstream_base` 的旧 Token 语义和 Forward 的 root URL 语义不可互换。
+
+### 10.2 Provider 管理 API
+
+```text
+GET|POST             /__ui__/api/providers
+GET|PATCH|DELETE     /__ui__/api/providers/{id}
+PUT|DELETE           /__ui__/api/providers/{id}/credential
+POST                 /__ui__/api/providers/{id}/probe
+GET|POST             /__ui__/api/routes
+GET|PATCH|DELETE     /__ui__/api/routes/{id}
+GET|PUT              /__ui__/api/routes/{id}/models
+GET                  /__ui__/api/provider-migration/check
+```
+
+所有写入都要求 Session、CSRF 和具体 `If-Match`；冲突返回 `409 etag_mismatch`。
+Secret 写入只返回 `configured`、`scheme`、`version`，不得返回密文或明文。空 Secret
+表示保持；清除使用独立 DELETE。API 的响应保持 `no-store`、`Pragma: no-cache` 和
+`Referrer-Policy: no-referrer`。
+
+### 10.3 类型与鉴权
+
+首期仅开放 `openai_compatible`。`auth_mode` 只能是：
+
+- `provider_managed`：删除客户端鉴权 Header 后注入受控 Provider Secret；
+- `legacy_passthrough`：保持旧客户端鉴权行为；
+- `no_auth`：明确不注入凭据。
+
+`scheme` 只能是 `bearer`、`x-api-key` 或 `api-key`。不接受任意 Header JSON。
+
+### 10.4 事务与运行态
+
+Provider、Route、ModelPolicy、SecurityProfile 和 Secret version 在独立控制库中用
+CAS/事务提交。应用失败返回 `rejected` 或 `degraded`，不能伪装成普通成功；模型映射
+和 legacy `model_map.json` 的启动/热更新语义必须区分。流式请求固定请求开始时的配置
+版本，Provider 禁用只影响新请求。
+
+### 10.5 探活与灰度
+
+探活复用上游 URL 校验、DNS pinning、Host 绑定、超时、重定向禁止和私网授权；不返回
+响应正文。`AEGIS_ENABLE_PROVIDER_REGISTRY=false` 时完全不读取 Provider 流量路由。
+
+---
+
+## 11. 后续阶段接口
 
 阶段 0 冻结时，下列接口在对应阶段出口前不得表现为可用。现行 `main` 上它们已经落地：
 
