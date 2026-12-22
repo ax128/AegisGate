@@ -117,6 +117,7 @@ from aegisgate.core.gateway_ui_routes import (  # noqa: F401
     _ui_bootstrap_payload,
 )
 
+from aegisgate.providers.resolver import ProviderRouteError, get_provider_resolver
 from aegisgate.core.gw_tokens import (
     find_token as gw_tokens_find_token,
     get as gw_tokens_get,
@@ -703,7 +704,31 @@ class GWTokenRewriteMiddleware:
                 await response(scope, receive, send)
                 return
 
+        provider_route = None
+        if settings.enable_provider_registry:
+            try:
+                provider_route = get_provider_resolver().resolve_token(token)
+            except ProviderRouteError as exc:
+                logger.warning(
+                    "provider route rejected token=%s reason=%s",
+                    mask_for_log(token),
+                    exc.code,
+                )
+                response = JSONResponse(
+                    status_code=503 if exc.code in {"provider_disabled", "route_disabled"} else 403,
+                    content={"error": "provider_route_unavailable", "code": exc.code},
+                )
+                await response(scope, receive, send)
+                return
+
         mapping = gw_tokens_get(token)
+        if provider_route is not None:
+            mapping = {
+                "upstream_base": provider_route.upstream_base,
+                "whitelist_key": [],
+                "provider_route_id": provider_route.route.id,
+                "model_map": provider_route.model_map,
+            }
         if not mapping:
             logger.warning(
                 "gw_token not found token=%s path=%s", mask_for_log(token), safe_path_for_log(path)
@@ -965,6 +990,10 @@ class GWTokenRewriteMiddleware:
         new_scope["aegis_upstream_base"] = ub
         new_scope["aegis_redaction_whitelist_keys"] = wk
         new_scope["aegis_filter_mode"] = filter_mode  # None | "redact" | "passthrough"
+        if provider_route is not None:
+            new_scope["aegis_provider_route_id"] = provider_route.route.id
+            new_scope["aegis_provider_model_map"] = provider_route.model_map
+            new_scope["aegis_provider_security_profile"] = provider_route.security_profile.id
         # Protocol compatibility layer
         compat = mapping.get("compat")
         if compat:

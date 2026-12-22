@@ -260,6 +260,13 @@ def _effective_gateway_headers(request: Request) -> dict[str, str]:
     injected_filter_mode = request.scope.get("aegis_filter_mode")
     if injected_filter_mode:
         headers["x-aegis-filter-mode"] = injected_filter_mode
+    provider_route_id = request.scope.get("aegis_provider_route_id")
+    if isinstance(provider_route_id, str) and provider_route_id:
+        from aegisgate.providers.resolver import get_provider_resolver
+
+        # The resolver removes client credentials before injecting the selected
+        # Provider Secret. Plaintext is never logged or serialized by this path.
+        headers = get_provider_resolver().outbound_headers(provider_route_id, headers)
     # H-21: Inject a short token hash so inner handlers can namespace session_ids
     # per authenticated token, preventing cross-session forgery.
     injected_token = str(request.scope.get("aegis_gateway_token") or "").strip()
@@ -324,7 +331,18 @@ def _build_upstream_url(request_path: str, upstream_base: str) -> str:
     # the upstream base. Callers already turn ValueError into HTTP 400.
     if any(segment in {".", ".."} for segment in unquote(route_path).split("/")):
         raise ValueError("invalid_path")
-    url = f"{upstream_base}{route_path}"
+    # A configured API base such as ``https://provider.example/v1`` and the
+    # handler path ``/v1/chat/completions`` describe the same prefix.  Avoid
+    # producing the historical ``/v1/v1`` duplicate while preserving arbitrary
+    # non-v1 prefixes and root legacy bases.
+    normalized_base = upstream_base.rstrip("/")
+    parsed_base = urlparse(normalized_base)
+    base_path = (parsed_base.path or "").rstrip("/")
+    if base_path and route_path == base_path:
+        route_path = "/"
+    elif base_path and route_path.startswith(base_path + "/"):
+        route_path = route_path[len(base_path):]
+    url = f"{normalized_base}{route_path}"
     if query:
         return f"{url}?{query}"
     return url
