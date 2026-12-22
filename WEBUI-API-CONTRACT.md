@@ -344,7 +344,7 @@ Forward、`AEGIS_UPSTREAM_BASE_URL` 和 Gateway Base URL 保持原语义。
 ### 10.1 不可变兼容契约
 
 - 客户端地址继续是 `<gateway-origin>/v1/__gw__/t/<token>`。
-- Provider URL、路径、Secret 和完整上游错误永不返回给客户端。
+- Provider URL、路径、Secret 和完整上游错误永不返回给数据面客户端。已登录控制台可以读取 origin/path 以便编辑，但不得返回 Secret。
 - Legacy fallback 顺序为：Provider RouteBinding → legacy Token → legacy Host Forward → 默认上游。
 - Legacy Token 的 token 字符串和 `/v1/__gw__/t/` 路径不得因 Provider 迁移改变。
 - `upstream_base` 的旧 Token 语义和 Forward 的 root URL 语义不可互换。
@@ -360,11 +360,14 @@ GET|POST             /__ui__/api/routes
 GET|PATCH|DELETE     /__ui__/api/routes/{id}
 GET|PUT              /__ui__/api/routes/{id}/models
 GET                  /__ui__/api/provider-migration/check
+POST                 /__ui__/api/provider-migration/apply
 ```
 
 所有写入都要求 Session、CSRF 和具体 `If-Match`；冲突返回 `409 etag_mismatch`。
-Secret 写入只返回 `configured`、`scheme`、`version`，不得返回密文或明文。空 Secret
-表示保持；清除使用独立 DELETE。API 的响应保持 `no-store`、`Pragma: no-cache` 和
+Secret 写入只返回 `configured`、`scheme`、`version`，不得返回密文或明文。创建
+Provider 时可在同一请求提交 `secret`/`scheme`；写入失败则回滚刚创建的 Provider。
+空 Secret 表示保持；清除使用独立 DELETE。迁移执行只写控制库，保留原 Token 和
+Gateway Base URL。API 的响应保持 `no-store`、`Pragma: no-cache` 和
 `Referrer-Policy: no-referrer`。
 
 ### 10.3 类型与鉴权

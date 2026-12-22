@@ -2089,6 +2089,7 @@ tr.search-hidden { display: none; }
 
 /* ─── Provider registry ───────────────────────────────────────────── */
 .provider-grid { display: grid; grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); gap: 1.25rem; align-items: start; }
+.provider-grid .provider-form + .provider-form { margin-top: .85rem; }
 .provider-form { display: grid; gap: .65rem; padding: 1rem; border: 1px solid var(--border); border-radius: .75rem; background: var(--surface2); }
 .provider-form label { display: grid; gap: .25rem; font-size: .82rem; color: var(--muted); }
 .provider-form input { width: 100%; }

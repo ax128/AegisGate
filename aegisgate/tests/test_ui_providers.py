@@ -44,8 +44,10 @@ def test_provider_crud_masks_secret_and_uses_collection_cas(client: TestClient) 
     assert created.status_code == 201, created.text
     provider = created.json()["provider"]
     assert provider["credential"]["configured"] is False
+    assert provider["origin"] == "https://api.example.test"
+    assert provider["path_prefix"] == "/v1"
     assert "secret" not in created.text.lower()
-    assert "api.example.test" not in created.text
+    assert "super-secret" not in created.text
 
     secret_tag = '"absent"'
     credential = client.put(
@@ -60,8 +62,8 @@ def test_provider_crud_masks_secret_and_uses_collection_cas(client: TestClient) 
     listed = client.get("/__ui__/api/providers")
     item = listed.json()["items"][0]
     assert item["credential"]["configured"] is True
+    assert item["origin"] == "https://api.example.test"
     assert "super-secret-value" not in listed.text
-    assert "api.example.test" not in listed.text
     assert client.audits  # type: ignore[attr-defined]
     assert all("super-secret-value" not in str(event) for event in client.audits)  # type: ignore[attr-defined]
 
@@ -196,3 +198,66 @@ def test_credential_can_be_reset_after_delete(client: TestClient) -> None:
     assert reset.status_code == 200, reset.text
     assert reset.json()["credential"]["configured"] is True
     assert "secret-two" not in reset.text
+
+
+def test_provider_create_can_store_secret_in_one_request(client: TestClient) -> None:
+    tag = client.get("/__ui__/api/providers").headers["etag"]
+    created = client.post(
+        "/__ui__/api/providers",
+        headers={"If-Match": tag},
+        json={
+            "id": "provider-a",
+            "name": "Provider A",
+            "adapter_type": "openai_compatible",
+            "origin": "https://api.example.test",
+            "secret": "super-secret-value",
+            "scheme": "bearer",
+        },
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["provider"]["credential"]["configured"] is True
+    assert "super-secret-value" not in created.text
+
+
+def test_provider_update_can_change_origin(client: TestClient) -> None:
+    tag = client.get("/__ui__/api/providers").headers["etag"]
+    assert client.post(
+        "/__ui__/api/providers",
+        headers={"If-Match": tag},
+        json={"id": "provider-a", "name": "Provider A", "adapter_type": "openai_compatible", "origin": "https://api.example.test"},
+    ).status_code == 201
+    current = client.get("/__ui__/api/providers").json()["items"][0]["etag"]
+    updated = client.patch(
+        "/__ui__/api/providers/provider-a",
+        headers={"If-Match": current},
+        json={"origin": "https://api.changed.test", "path_prefix": "/v1"},
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["provider"]["origin"] == "https://api.changed.test"
+    assert updated.json()["provider"]["path_prefix"] == "/v1"
+
+
+def test_migration_apply_preserves_legacy_token(client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    token_path = tmp_path / "tokens.json"
+    token_path.write_text(json.dumps({"tokens": {"legacy-token": {"upstream_base": "https://legacy/v1"}}}), encoding="utf-8")
+    monkeypatch.setattr(settings_module.settings, "gw_tokens_path", str(token_path), raising=False)
+    provider_tag = client.get("/__ui__/api/providers").headers["etag"]
+    assert client.post(
+        "/__ui__/api/providers",
+        headers={"If-Match": provider_tag},
+        json={"id": "provider-a", "name": "Provider A", "adapter_type": "openai_compatible", "origin": "https://api.example.test", "path_prefix": "/v1"},
+    ).status_code == 201
+    route_tag = client.get("/__ui__/api/routes").headers["etag"]
+    applied = client.post(
+        "/__ui__/api/provider-migration/apply",
+        headers={"If-Match": route_tag},
+        json={"token": "legacy-token", "provider_id": "provider-a"},
+    )
+    assert applied.status_code == 201, applied.text
+    body = applied.json()
+    assert body["token"] == "legacy-token"
+    assert body["auth_mode"] == "legacy_passthrough"
+    assert body["base_url"].endswith("/v1/__gw__/t/legacy-token")
+    assert token_path.read_text(encoding="utf-8").find("legacy-token") >= 0

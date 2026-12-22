@@ -961,6 +961,8 @@ def test_webui_quickstart_covers_current_console() -> None:
         "request_id",
         "timeline",
         "配置历史",
+        "Provider 管理",
+        "AEGIS_ENABLE_PROVIDER_REGISTRY",
     ):
         assert needle in quickstart, f"WEBUI-QUICKSTART.md missing {needle}"
     assert "POST /__ui__/api/config/rollback" in quickstart
