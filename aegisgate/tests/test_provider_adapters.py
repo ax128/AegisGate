@@ -3,10 +3,17 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from starlette.requests import Request
 
+from aegisgate.adapters.openai_compat import router as openai_router
 from aegisgate.adapters.openai_compat.upstream import _build_upstream_url
 from aegisgate.providers.adapters import OpenAICompatibleAdapter
-from aegisgate.providers.models import AuthMode, ProviderProfile, ProviderValidationError
+from aegisgate.providers.models import (
+    AuthMode,
+    ModelPolicy,
+    ProviderProfile,
+    ProviderValidationError,
+)
 from aegisgate.providers.store import ControlStore
 from aegisgate.providers.resolver import RouteResolver
 from aegisgate.storage.crypto import _get_fernet
@@ -70,6 +77,77 @@ def test_legacy_passthrough_keeps_client_credentials() -> None:
         client_headers={"authorization": "Bearer client"},
     )
     assert headers["authorization"] == "Bearer client"
+
+
+def test_route_resolver_applies_model_aliases_and_allowed_models(
+    tmp_path: Path,
+) -> None:
+    store = ControlStore(tmp_path / "control.db")
+    profile = ProviderProfile(
+        id="models",
+        name="Models",
+        adapter_type="openai_compatible",
+        origin="https://provider.example.test",
+        model_aliases={"provider-alias": "provider-real"},
+        allowed_models=("provider-real",),
+    )
+    store.create_provider(profile)
+    store.create_route(
+        RouteBinding(
+            id="model-route",
+            client_token="model-token",
+            provider_id="models",
+            model_policy=ModelPolicy(
+                aliases={"client-alias": "provider-alias"}
+            ),
+        )
+    )
+    resolver = RouteResolver(store, enabled=True)
+    assert resolver.model_for("model-route", "client-alias") == "provider-real"
+    with pytest.raises(ProviderValidationError, match="not allowed"):
+        resolver.model_for("model-route", "unapproved")
+
+
+def test_gateway_applies_provider_model_policy_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ControlStore(tmp_path / "control.db")
+    store.create_provider(
+        ProviderProfile(
+            id="models",
+            name="Models",
+            adapter_type="openai_compatible",
+            origin="https://provider.example.test",
+            model_aliases={"provider-alias": "provider-real"},
+            allowed_models=("provider-real",),
+        )
+    )
+    store.create_route(
+        RouteBinding(
+            id="model-route",
+            client_token="model-token",
+            provider_id="models",
+            model_policy=ModelPolicy(aliases={"client-alias": "provider-alias"}),
+        )
+    )
+    resolver = RouteResolver(store, enabled=True)
+    monkeypatch.setattr(openai_router, "get_provider_resolver", lambda: resolver)
+    request = Request({"type": "http", "path": "/v1/chat/completions"})
+    request.scope["aegis_provider_route_id"] = "model-route"
+
+    mapped = openai_router._apply_provider_model_policy(
+        {"model": "client-alias", "messages": []}, request
+    )
+    assert isinstance(mapped, dict)
+    assert mapped["model"] == "provider-real"
+    assert request.scope["aegis_provider_model_applied"] is True
+
+    rejected_request = Request({"type": "http", "path": "/v1/chat/completions"})
+    rejected_request.scope["aegis_provider_route_id"] = "model-route"
+    rejected = openai_router._apply_provider_model_policy(
+        {"model": "unapproved", "messages": []}, rejected_request
+    )
+    assert getattr(rejected, "status_code", None) == 400
 
 
 def test_route_resolver_is_provider_first_and_requires_secret(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
