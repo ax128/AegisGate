@@ -13,6 +13,7 @@ from aegisgate.providers.models import (
     ModelPolicy,
     ProviderProfile,
     ProviderValidationError,
+    SecurityProfile,
 )
 from aegisgate.providers.store import ControlStore
 from aegisgate.providers.resolver import RouteResolver
@@ -105,6 +106,19 @@ def test_route_resolver_applies_model_aliases_and_allowed_models(
     assert resolver.model_for("model-route", "client-alias") == "provider-real"
     with pytest.raises(ProviderValidationError, match="not allowed"):
         resolver.model_for("model-route", "unapproved")
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"request_redaction": False},
+        {"response_filtering": False},
+        {"filter_overrides": {"redaction": False}},
+    ],
+)
+def test_provider_security_profile_cannot_disable_baseline(changes: dict) -> None:
+    with pytest.raises(ProviderValidationError, match="cannot disable"):
+        SecurityProfile(id="safe", **changes)
 
 
 def test_gateway_applies_provider_model_policy_once(
