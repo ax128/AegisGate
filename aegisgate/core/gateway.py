@@ -895,6 +895,11 @@ class GWTokenRewriteMiddleware:
                         rest,
                     )
 
+        if provider_route is not None and filter_mode == "passthrough":
+            # Provider routes never inherit the legacy filter bypass. A
+            # SecurityProfile may tighten the baseline but cannot disable it.
+            filter_mode = "redact"
+
         # Reject before concatenation. A rest of ``..`` or ``%2e%2e`` rewrites
         # to a path httpx then normalizes out of the upstream base.
         if rest and _token_rest_has_dot_segment(rest):
@@ -993,8 +998,9 @@ class GWTokenRewriteMiddleware:
         new_scope["aegis_filter_mode"] = filter_mode  # None | "redact" | "passthrough"
         if provider_route is not None:
             new_scope["aegis_provider_route_id"] = provider_route.route.id
+            new_scope["aegis_provider_route"] = provider_route
             new_scope["aegis_provider_model_map"] = provider_route.model_map
-            new_scope["aegis_provider_security_profile"] = provider_route.security_profile.id
+            new_scope["aegis_provider_security_profile"] = provider_route.security_profile
         # Protocol compatibility layer
         compat = mapping.get("compat")
         if compat:
