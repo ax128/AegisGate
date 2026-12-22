@@ -1151,8 +1151,54 @@ def _ui_network_allowed_after_xff_downgrade(request: Request) -> tuple[str, bool
     return client_ip, allowed
 
 
+def _apply_provider_response_limit(
+    response: Response,
+    *,
+    provider_security_profile: object | None,
+    boundary: dict[str, object],
+) -> Response:
+    """Apply a Provider response cap without changing legacy routes."""
+    max_bytes = int(getattr(provider_security_profile, "max_response_bytes", 0) or 0)
+    if max_bytes <= 0:
+        return response
+
+    body = getattr(response, "body", None)
+    if isinstance(body, (bytes, bytearray, memoryview)) and len(body) > max_bytes:
+        boundary["rejected_reason"] = "provider_response_too_large"
+        return _blocked_response(
+            status_code=502,
+            reason="provider_response_too_large",
+            detail="Provider response exceeded the configured size limit",
+        )
+
+    iterator = getattr(response, "body_iterator", None)
+    if iterator is None:
+        return response
+
+    async def _limited_body():
+        total = 0
+        async for chunk in iterator:
+            if isinstance(chunk, memoryview):
+                chunk_size = len(chunk)
+            elif isinstance(chunk, (bytes, bytearray)):
+                chunk_size = len(chunk)
+            else:
+                chunk_size = len(str(chunk).encode("utf-8"))
+            if total + chunk_size > max_bytes:
+                boundary["rejected_reason"] = "provider_response_too_large"
+                return
+            total += chunk_size
+            yield chunk
+
+    if "content-length" in response.headers:
+        del response.headers["content-length"]
+    response.body_iterator = _limited_body()
+    return response
+
+
 @app.middleware("http")
 async def security_boundary_middleware(request: Request, call_next):
+    provider_security_profile = request.scope.get("aegis_provider_security_profile")
     boundary: dict[str, object] = {
         "loopback_only": settings.enforce_loopback_only,
         "auth_required": settings.enable_request_hmac_auth,
@@ -1226,9 +1272,22 @@ async def security_boundary_middleware(request: Request, call_next):
                 effective_max_body_bytes = max(
                     effective_max_body_bytes, forward_max_body_bytes
                 )
+        provider_max_body_bytes = int(
+            getattr(provider_security_profile, "max_request_bytes", 0) or 0
+        )
+        if provider_max_body_bytes > 0:
+            effective_max_body_bytes = min(
+                effective_max_body_bytes, provider_max_body_bytes
+            )
         boundary["max_request_body_bytes"] = effective_max_body_bytes
 
         def finish(response: Response) -> Response:
+            if provider_security_profile is not None:
+                response = _apply_provider_response_limit(
+                    response,
+                    provider_security_profile=provider_security_profile,
+                    boundary=boundary,
+                )
             reject_reason = boundary.get("rejected_reason")
             if isinstance(reject_reason, str) and is_forward_request:
                 # A passthrough request refused here never reaches the route that
@@ -1261,6 +1320,22 @@ async def security_boundary_middleware(request: Request, call_next):
         # segments are rejected first so collapsing them cannot select a
         # different route from the one auth just allowed.
         request_path = str(request.scope.get("path") or "/")
+        if (
+            provider_security_profile is not None
+            and getattr(provider_security_profile, "public_exposure", "internal")
+            == "internal"
+            and not bool(boundary.get("client_is_internal"))
+        ):
+            logger.warning(
+                "boundary reject public Provider route profile=%s path=%s",
+                getattr(provider_security_profile, "id", "-"),
+                safe_path_for_log(request_path),
+            )
+            return await finish_drain(
+                "provider_route_public_restricted",
+                403,
+                "Provider route is restricted to internal clients",
+            )
         if _path_has_dot_segment(request_path):
             boundary["rejected_reason"] = "invalid_path"
             blocked = _blocked_response(
