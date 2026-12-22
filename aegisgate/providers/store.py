@@ -18,7 +18,6 @@ from typing import Any, Generic, TypeVar
 
 from aegisgate.config.settings import settings
 from aegisgate.providers.models import (
-    ModelPolicy,
     ProviderProfile,
     RouteBinding,
     SecurityProfile,

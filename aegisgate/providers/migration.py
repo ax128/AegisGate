@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +32,7 @@ class MigrationReport:
     def to_payload(self) -> dict[str, Any]:
         return {
             "can_migrate": self.can_migrate,
-            "checks": [check.__dict__ for check in self.checks],
+            "checks": [asdict(check) for check in self.checks],
             "legacy_tokens": list(self.legacy_tokens),
             "legacy_forwards": list(self.legacy_forwards),
             "environment_overrides": list(self.environment_overrides),

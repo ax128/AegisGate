@@ -7,10 +7,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from aegisgate.config import settings as settings_module
-from aegisgate.core import ui_control_audit
 from aegisgate.providers import api as provider_api
 from aegisgate.providers.resolver import reset_provider_resolver
-from aegisgate.storage.crypto import _fernet_instance
 
 
 @pytest.fixture()
@@ -151,6 +149,13 @@ def test_route_returns_only_gateway_base_url_and_preserves_token(client: TestCli
     assert body["base_url"].endswith("/v1/__gw__/t/stable-token")
     assert "upstream.example.test" not in body["base_url"]
     assert body["token"] == "stable-token"
+
+
+def test_migration_check_serializes_slot_dataclasses(client: TestClient) -> None:
+    response = client.get("/__ui__/api/provider-migration/check")
+    assert response.status_code == 200, response.text
+    assert isinstance(response.json()["checks"], list)
+    assert all("source" in check and "count" in check for check in response.json()["checks"])
 
 
 def test_provider_probe_does_not_allow_private_target_by_default(client: TestClient) -> None:

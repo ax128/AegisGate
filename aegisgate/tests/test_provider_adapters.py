@@ -6,10 +6,9 @@ import pytest
 
 from aegisgate.adapters.openai_compat.upstream import _build_upstream_url
 from aegisgate.providers.adapters import OpenAICompatibleAdapter
-from aegisgate.providers.models import AuthMode, ProviderProfile, ProviderValidationError
+from aegisgate.providers.models import AuthMode, ProviderProfile
 from aegisgate.providers.store import ControlStore
 from aegisgate.providers.resolver import RouteResolver
-from aegisgate.storage.crypto import _get_fernet
 from aegisgate.storage import crypto
 from aegisgate.storage.secret_store import SecretStore
 from aegisgate.providers.models import RouteBinding

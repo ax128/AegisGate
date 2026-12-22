@@ -9,7 +9,6 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from aegisgate.config.settings import settings
 from aegisgate.core.gateway_auth import _gateway_token_base_url
 from aegisgate.core.ui_control_audit import write_control_audit
 from aegisgate.core.ui_etag import ABSENT_ETAG, etag_for_bytes, etag_conflict_response, if_match_is_specific
@@ -26,7 +25,6 @@ from aegisgate.providers.models import (
 from aegisgate.providers.resolver import get_provider_resolver
 from aegisgate.providers.store import (
     ControlStoreConflict,
-    ControlStoreError,
     ControlStoreInUse,
     ControlStoreNotFound,
     StoredRecord,
