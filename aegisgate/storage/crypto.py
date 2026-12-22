@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import threading
 from pathlib import Path
 
@@ -47,6 +48,36 @@ def encryption_key_from_env() -> str:
     return os.environ.get("AEGIS_ENCRYPTION_KEY", "").strip()
 
 
+def _atomic_write_text(path: Path, value: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", delete=False, dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
+        ) as tmp:
+            tmp_path = Path(tmp.name)
+            tmp.write(value)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, path)
+        try:
+            directory_fd = os.open(str(path.parent), os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except OSError:
+            pass
+    except Exception:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+
+
 def _load_or_generate_key() -> bytes:
     """Return Fernet key bytes, creating a new key file if needed."""
     # 1. Prefer explicit env var
@@ -65,11 +96,7 @@ def _load_or_generate_key() -> bytes:
     key = Fernet.generate_key()
     primary_path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        primary_path.write_text(key.decode("utf-8"), encoding="utf-8")
-        try:
-            os.chmod(primary_path, 0o600)
-        except OSError:
-            pass
+        _atomic_write_text(primary_path, key.decode("utf-8"))
         logger.info("crypto: generated new Fernet key at %s", primary_path)
     except PermissionError as exc:
         raise RuntimeError(
@@ -118,11 +145,7 @@ def save_prev_key(key_bytes: bytes) -> None:
     """
     prev_path = _config_dir() / _FERNET_PREV_KEY_FILE
     try:
-        prev_path.write_text(key_bytes.decode("utf-8"), encoding="utf-8")
-        try:
-            os.chmod(prev_path, 0o600)
-        except OSError:
-            pass
+        _atomic_write_text(prev_path, key_bytes.decode("utf-8"))
         logger.info("crypto: saved previous Fernet key to %s", prev_path)
     except Exception as exc:
         logger.warning("crypto: failed to save previous key: %s", exc)

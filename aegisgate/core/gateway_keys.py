@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import tempfile
 import threading
 from pathlib import Path
 
@@ -70,6 +71,40 @@ _gateway_key_cached: str | None = None
 _gateway_key_lock = threading.Lock()
 
 
+def _atomic_write_key(path: Path, value: str) -> None:
+    """Write a key as a complete 0600 file and atomically replace the target."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "wb", delete=False, dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
+        ) as tmp:
+            tmp_path = Path(tmp.name)
+            payload = value.encode("utf-8")
+            view = memoryview(payload)
+            while view:
+                view = view[tmp.write(view):]
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, path)
+        try:
+            directory_fd = os.open(str(path.parent), os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except OSError:
+            pass
+    except Exception:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+
+
 def _ensure_gateway_key() -> str:
     """Return the gateway key from config/aegis_gateway.key (auto-created on first run)."""
     global _gateway_key_cached
@@ -96,17 +131,8 @@ def _ensure_gateway_key() -> str:
         # and this module both read.
         key_path = _key_file(_GATEWAY_KEY_FILE)
         new_key = secrets.token_urlsafe(32)
-        key_path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            fd = os.open(str(key_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            try:
-                os.write(fd, new_key.encode("utf-8"))
-            finally:
-                os.close(fd)
-            try:
-                os.chmod(str(key_path), 0o600)
-            except OSError:
-                pass
+            _atomic_write_key(key_path, new_key)
             logger.info("gateway_key auto-generated and saved to %s", key_path)
         except PermissionError as exc:
             raise RuntimeError(
@@ -140,17 +166,8 @@ def _ensure_proxy_token() -> str:
             return stored
 
         new_token = secrets.token_urlsafe(32)
-        key_path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            fd = os.open(str(key_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            try:
-                os.write(fd, new_token.encode("utf-8"))
-            finally:
-                os.close(fd)
-            try:
-                os.chmod(str(key_path), 0o600)
-            except OSError:
-                pass
+            _atomic_write_key(key_path, new_token)
             logger.info("proxy_token auto-generated and saved to %s", key_path)
         except PermissionError as exc:
             raise RuntimeError(

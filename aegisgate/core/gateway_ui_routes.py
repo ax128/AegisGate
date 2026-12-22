@@ -1044,7 +1044,15 @@ def register_ui_routes(app: FastAPI) -> None:
                 os.fsync(tmp.fileno())
                 tmp_path = Path(tmp.name)
             os.chmod(tmp_path, 0o600)
-            tmp_path.replace(path)
+            os.replace(tmp_path, path)
+            try:
+                directory_fd = os.open(str(path.parent), os.O_RDONLY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+            except OSError:
+                pass
         except Exception:
             if tmp_path is not None:
                 try:
