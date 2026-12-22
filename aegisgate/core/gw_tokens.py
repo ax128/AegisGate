@@ -391,8 +391,9 @@ def inject_docker_upstreams() -> int:
     Example: ``8317:cli-proxy-api,8080:sub2api,3000:aiclient2api:3000``
     Produces: token="8317" → upstream_base="http://cli-proxy-api:8317/v1"
 
-    An existing token of the same name is **silently overwritten**, so the compose environment
-    variable always stays authoritative.
+    An existing token of the same name is **silently overwritten in memory**, so the compose
+    environment variable stays authoritative for this process. Environment-derived entries are
+    deliberately not written back to ``gw_tokens.json``.
     Returns the number of injected entries.
     """
     raw = (settings.docker_upstreams or "").strip()
@@ -422,12 +423,8 @@ def inject_docker_upstreams() -> int:
     if injected:
         with _lock:
             _tokens.update(pending)
-            try:
-                _save()
-            except OSError:
-                logger.warning(
-                    "docker_upstreams persistence failed; keeping in-memory tokens: %s",
-                    raw,
-                )
-        logger.info("docker_upstreams injected %d token(s): %s", injected, raw)
+        # AEGIS_DOCKER_UPSTREAMS is an environment authority. Persisting these
+        # synthesized mappings would make a later process without Compose env
+        # inherit Docker-only routes from gw_tokens.json.
+        logger.info("docker_upstreams injected %d in-memory token(s): %s", injected, raw)
     return injected

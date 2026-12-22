@@ -22,11 +22,12 @@ Docker 运行时挂载本目录。当前版本已支持对部分文件做轮询�
 | `.gw_forwards.json.hosts` | 上次成功加载的转发域名清单，坏文件时按它 fail-closed，权限 `0600` | 否 | — | 否 |
 | `model_map.json` | compat 模式的全局模型映射 + `allowed_models` 扩展 | 是 | **否，需重启** | 否 |
 | `stats.json` | 请求统计持久化（`core/stats.py` 运行时写入） | 否 | — | 否 |
+| `aegisgate-control.db` | Provider/Route/ModelPolicy/SecurityProfile/Secret 版本控制库；独立于脱敏 KVStore | 否 | Provider 提交后按版本读取 | **Secret 密文** |
 | `ui_config_history.jsonl` | 控制台配置历史：只保存字段名、类型、来源、状态和随机版本号 | 否 | — | 否 |
 | `ui_config_snapshots/` | 加密后的配置回滚快照，目录 `0700`、文件 `0600` | 否 | — | **是** |
 | `.ui_keys/` | 配置历史加密密钥，与历史/审计文件分开放；目录 `0700`、`config_history.key` 为 `0600` | 否 | — | **是** |
 | `aegis_gateway.key` | 网关密钥 / UI 登录密码，首启生成 `0600` | 否 | 否 | **是** |
-| `aegis_fernet.key` | 脱敏映射加密密钥（Fernet），首启生成 `0600`。控制台轮换会先把当前密钥写入 `aegis_fernet_prev.key`，这一步失败则中止且当前文件不变。设置了 `AEGIS_ENCRYPTION_KEY` 时拒绝轮换 | 否 | 否 | **是** |
+| `aegis_fernet.key` | 脱敏映射与 Provider Secret 的 Fernet 密钥，首启生成 `0600`；写入使用同目录临时文件、fsync 和原子替换。控制台轮换会先把当前密钥写入 `aegis_fernet_prev.key`，这一步失败则中止且当前文件不变。设置了 `AEGIS_ENCRYPTION_KEY` 时拒绝轮换 | 否 | 否 | **是** |
 | `aegis_proxy_token.key` | 反向代理互信凭据（见 [README_zh.md §1.7](../README_zh.md#17-自定义-http-头)），首启生成 `0600`。控制台轮换在写文件成功后对当前网关进程立即生效；Caddy 仍只在启动时读一次，重载前不会自动换成新 token。手改文件不会热加载 | 否 | 否 | **是** |
 
 以下按四类展开说明。
@@ -127,7 +128,9 @@ Docker 运行时挂载本目录。当前版本已支持对部分文件做轮询�
 | `AEGIS_ENABLE_LOCAL_PORT_ROUTING` | 允许纯数字 token 回退到本地主机端口（如 `/v1/__gw__/t/8317/...`） | `false` / `true` |
 | `AEGIS_ALLOW_PUBLIC_NUMERIC_TOKENS` | 是否允许公网/非内网客户端使用纯数字端口 token（默认仅内网） | `false` / `true` |
 | `AEGIS_ALLOW_PUBLIC_PASSTHROUGH_MODE` | 是否允许公网/非内网客户端使用 `token__passthrough`（危险；默认仅内网） | `false` / `true` |
-| `AEGIS_DOCKER_UPSTREAMS` | 启动时注入 `token -> Docker 服务名` 映射；同名映射会覆盖数字端口回退 | `8317:cli-proxy-api,8080:sub2api` |
+| `AEGIS_DOCKER_UPSTREAMS` | 启动时仅在内存注入 `token -> Docker 服务名` 映射；同名映射覆盖数字端口回退，但**不会回写** `gw_tokens.json` | `8317:cli-proxy-api,8080:sub2api` |
+| `AEGIS_ENABLE_PROVIDER_REGISTRY` | Provider Route 灰度开关；关闭时完全使用 legacy Token/Forward/default 路由 | `false` / `true` |
+| `AEGIS_PROVIDER_CONTROL_DB_PATH` | Provider 独立控制库路径，需与密钥文件一起备份；不用于脱敏 KV 映射 | `config/aegisgate-control.db` |
 | `AEGIS_V2_TARGET_ALLOWLIST` | v2 目标主机白名单；留空即拒绝全部外部目标（fail-closed） | `api.openai.com,.anthropic.com` |
 | `AEGIS_ENABLE_RELAY_ENDPOINT` | 启用可选 `POST /relay/generate` Relay 兼容端点 | `false` / `true` |
 | `AEGIS_MAX_REQUEST_BODY_BYTES` | 请求体上限 | `12000000` |
@@ -198,7 +201,8 @@ Docker 运行时挂载本目录。当前版本已支持对部分文件做轮询�
 
 - **Docker 部署（当前默认）**：Compose 设为 `AEGIS_GW_TOKENS_PATH=/app/aegisgate/policies/rules/gw_tokens.json`，并将 `./config` 挂载到该目录，因此会持久化到宿主机 `./config/gw_tokens.json`，重启后不丢失。
 - 若你改为 `/tmp/...` 等临时路径，容器重启后 token 可能丢失。
-- 若同时配置了 `AEGIS_DOCKER_UPSTREAMS`，启动时会把其中的同名 token **静默覆盖**到 `gw_tokens.json` 映射上；环境变量在该场景下是权威来源。
+- 若同时配置了 `AEGIS_DOCKER_UPSTREAMS`，启动时仅在当前进程内静默覆盖同名 token；该环境值是权威来源，但**不会写回** `gw_tokens.json`。迁移/备份时必须分别保存环境配置、legacy JSON、Provider 控制库和 Fernet key。
+- Provider 控制库默认是 `config/aegisgate-control.db`，Provider UI 只写控制库，不双写 legacy JSON 或 `.env`。首期按单进程控制面交付，多实例必须共享此数据库并自行提供会话/通知一致性。
 
 ---
 

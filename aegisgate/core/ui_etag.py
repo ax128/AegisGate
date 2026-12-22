@@ -39,8 +39,13 @@ def etag_for_file(path: Path) -> str:
     """Strong ETag over the file's current bytes, or ``ABSENT_ETAG``."""
     try:
         return etag_for_bytes(path.read_bytes())
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return ABSENT_ETAG
+    except (OSError, ValueError):
+        # Permission, directory and I/O errors are not an absent resource. A
+        # write must fail closed rather than turn an unreadable file into a
+        # create-style CAS state.
+        raise
 
 
 def _normalize(raw: str) -> str:

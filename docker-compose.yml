@@ -48,6 +48,8 @@ services:
       # The base profile is standalone. Use a provider-specific
       # docker-compose.integrations.<provider>.yml overlay for external upstreams.
       AEGIS_DOCKER_UPSTREAMS: "${AEGIS_DOCKER_UPSTREAMS:-}"
+      AEGIS_ENABLE_PROVIDER_REGISTRY: "${AEGIS_ENABLE_PROVIDER_REGISTRY:-false}"
+      AEGIS_PROVIDER_CONTROL_DB_PATH: "${AEGIS_PROVIDER_CONTROL_DB_PATH:-/app/config/aegisgate-control.db}"
     volumes:
       - ./logs:/app/logs:rw
       - ./config:/app/aegisgate/policies/rules:rw
