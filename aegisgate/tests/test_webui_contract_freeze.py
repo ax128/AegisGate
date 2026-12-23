@@ -1,8 +1,8 @@
-"""Pin the stage-0 WebUI contract freeze against current observability labels.
+"""Pin the current WebUI contract against frozen compatibility exceptions.
 
-PR-UI-0 does not change runtime behaviour. These tests stop later PRs from
-silently renaming the closed Token route labels or dropping the frozen
-compatibility exceptions.
+These tests stop later PRs from silently renaming the closed Token route
+labels, dropping the frozen compatibility exceptions, or describing landed
+history/rollback APIs as unavailable.
 """
 
 from __future__ import annotations
@@ -29,9 +29,9 @@ def test_contract_document_freezes_stage_zero_gates() -> None:
         "gw_tokens.json",
         "process_env",
         "pending_restart",
-        "feature_not_ready",
         "F-01 / F-02 v2 资源边界",
         "不引入 `token_id`",
+        "/__ui__/api/config/rollback",
     )
     missing = [item for item in required if item not in text]
     assert missing == [], f"contract freeze is missing: {missing}"
@@ -41,6 +41,8 @@ def test_contract_document_freezes_stage_zero_gates() -> None:
     assert "ui.config.rollback" in text
     assert "/__ui__/api/config/history" in text
     assert "不得表现为可用。现行" in text
+    assert "history` 与 `POST /__ui__/api/config/rollback` 已启用" in text
+    assert "feature_not_ready` 已退役" in text
 
 
 def test_token_observability_labels_stay_closed() -> None:

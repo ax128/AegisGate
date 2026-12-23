@@ -281,6 +281,7 @@ docker compose up -d --build
 
 - [README.md](README.md) / [README_zh.md](README_zh.md)：完整能力、环境变量与安全边界
 - [UPSTREAM-QUICKSTART.md](UPSTREAM-QUICKSTART.md)：CLIProxyAPI / Sub2API / AIClient-2-API 接入
-- [WEBUI-QUICKSTART.md](WEBUI-QUICKSTART.md)：Web 控制台与 `__ui__` 接口契约
+- [WEBUI-QUICKSTART.md](WEBUI-QUICKSTART.md)：Web 控制台操作说明
+- [WEBUI-API-CONTRACT.md](WEBUI-API-CONTRACT.md)：控制台 API 契约（配置保存、Token 兼容、审计与敏感字段）
 - [OTHER_TERMINAL_CLIENTS_USAGE.md](OTHER_TERMINAL_CLIENTS_USAGE.md)：终端与 IDE 客户端
 - [config/README.md](config/README.md)：挂载配置目录与热更新限制

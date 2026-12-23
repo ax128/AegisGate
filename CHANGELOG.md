@@ -37,6 +37,8 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 - README、SKILL、UPSTREAM-QUICKSTART 改为默认 Compose 独立启动；外部上游只通过对应 overlay 启用。
 - `config/.env.example` 与 `config/README.md` 对齐进程环境优先、26 项启动固定配置、`luhn` 门闩和 V2 规则单一真源。
 - 控制台说明补上概览、配置历史/回滚、统计窗口和审计工作台；契约文档改为记录已落地的阶段 0–4 接口，并保留冻结的兼容例外。
+- 核心文档对齐现行日志正文口径、控制台契约入口，以及 Provider 方案的历史定位；启动固定配置以当前 `_IMMUTABLE_FIELDS` 的 28 项为准。
+- `WEBUI-API-CONTRACT.md` 改为现行契约：history/rollback 已启用，`feature_not_ready` 标为退役；`config/.env.example` 同步调试请求体日志口径。
 
 ### Changed（前端拆分）
 
@@ -103,7 +105,7 @@ The release workflow validates the tag against `pyproject.toml` and `aegisgate._
 
 - PR-1 至 PR-8 已完成 V2 资源边界、敏感日志/审计、存储与 Compose 能力矩阵、启动时固定配置契约、锁文件/发布闭环、规则单一真源、流式状态机 spike、架构边界守护和单进程可见性。
 - 默认部署契约是独立 SQLite + 单进程；Redis/PostgreSQL、外部 Docker 上游和 observability 都必须显式启用对应能力。详见 `docs/deployment-capabilities.md`。
-- 每个 PR 保留专项回归、回滚说明和独立分支；本次优化不自动合并任何 PR。
+- 每个 PR 保留专项回归、回滚说明和独立分支。这些交付后来已合入 `main`。
 
 ### Changed（CI 质量门禁）
 

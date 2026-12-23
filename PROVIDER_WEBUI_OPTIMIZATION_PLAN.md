@@ -1,5 +1,7 @@
 # AegisGate Provider 接入与 WebUI 配置优化方案（修订版）
 
+> **DEPRECATED / 历史方案**：Provider 控制面已合入 `main`。现行操作与接口以 `WEBUI-QUICKSTART.md` §4.5 和 `WEBUI-API-CONTRACT.md` §10 为准。下文保留当时的缺口、决策与验收口径，不再作为日常开发入口。
+>
 > 审查基线：`main` / 当前工作树代码
 >
 > 目标：用户通过 WebUI 配置中转地址、上游凭据、模型映射和安全策略后，获得稳定的客户端 Gateway Base URL，并在不破坏旧客户端的前提下完成请求转发。

@@ -79,7 +79,7 @@ docker compose exec aegisgate cat config/aegis_gateway.key
 
 ### 3.1 UI API 会话与 CSRF
 
-当前 UI 的接口契约如下：
+当前 UI 的会话与 CSRF 约定如下。完整 API 契约见 [WEBUI-API-CONTRACT.md](WEBUI-API-CONTRACT.md)。
 
 - 登录接口：`POST /__ui__/api/login`
 - 登录请求体：`{"password":"<gateway_key>"}`；成功后只会下发 UI session cookie
@@ -164,7 +164,7 @@ curl -X POST http://127.0.0.1:18080/__ui__/api/config \
   - 左侧按过滤器分组的规则树带条数；规则组与规则各有独立搜索框
   - 编辑框内置**正则试验场**：粘一段文本，实时高亮这条正则命中的位置
   - 动作映射（block / review / sanitize / pass）
-- 请求统计仪表盘：总请求、脱敏替换、危险内容替换、拦截、穿透五个维度，按小时/按天查看
+- 请求统计仪表盘：总请求、脱敏替换、危险内容替换、拦截、穿透五个维度
   - 可切换 `15m` / `1h` / `24h` / `7d` 窗口，并展示 closed 摘要、disposition facets 与时序点数
   - P95 仅为 bucket 估算；旧五项 totals 保持兼容
 - **审计日志检索**：查询网关逐请求写下的结构化审计记录

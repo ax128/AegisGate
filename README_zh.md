@@ -20,7 +20,7 @@ AegisGate 是一个自托管的流水线式安全代理，专为保护 LLM API �
 - **Web 管理控制台** — 内置管理界面，支持运行态概览、配置管理、配置历史与回滚、Token 管理、Provider 管理、安全规则增删改查、密钥轮换、请求统计和审计检索
 - **灵活部署** — Docker Compose 一键部署，支持 SQLite/Redis/PostgreSQL 存储后端，Caddy TLS 终结
 
-> **快速开始：** stock `docker-compose.yml` 可在干净主机直接执行 `docker compose up -d --build`，默认使用 SQLite、不依赖 external network，也不会注入不可达的 Docker 上游；需要联调时选择 `docker-compose.integrations.<provider>.yml` 并只创建对应网络。网关运行在 18080 端口，管理界面登录页 `http://localhost:18080/__ui__/login`
+> **快速开始：** stock `docker-compose.yml` 可在干净主机直接执行 `docker compose up -d --build`，默认使用 SQLite、不依赖 external network，也不会注入不可达的 Docker 上游；需要联调时选择 `docker-compose.integrations.<provider>.yml` 并只创建对应网络。网关运行在 18080 端口，管理界面登录页 `http://localhost:18080/__ui__/login`。关键约束：仅支持单进程；空的 `AEGIS_V2_TARGET_ALLOWLIST` 默认拒绝全部目标。
 
 核心目标：
 
@@ -32,7 +32,7 @@ AegisGate 是一个自托管的流水线式安全代理，专为保护 LLM API �
 
 | 文档 | 内容 |
 | --- | --- |
-| [WEBUI-QUICKSTART.md](WEBUI-QUICKSTART.md) | 本地 Web 控制台：登录、CSRF/ETag 接口契约、概览、配置中心、配置历史、规则工作台、审计工作台、哪些配置需重启 |
+| [WEBUI-QUICKSTART.md](WEBUI-QUICKSTART.md) | 本地 Web 控制台：登录、CSRF/ETag 用法、概览、配置中心、配置历史、规则工作台、审计工作台、哪些配置需重启 |
 | [WEBUI-API-CONTRACT.md](WEBUI-API-CONTRACT.md) | 控制台 API 契约：配置来源优先级、保存事务、Token 兼容层、审计事件、敏感字段矩阵 |
 | [WEBUI-ROLE-EVALUATION.md](WEBUI-ROLE-EVALUATION.md) | 只读角色评估；完整 RBAC 尚未实现 |
 | [UPSTREAM-QUICKSTART.md](UPSTREAM-QUICKSTART.md) | 上游接入速查：CLIProxyAPI / Sub2API / AIClient-2-API，端口路由与 Docker 服务映射 |
@@ -977,7 +977,7 @@ AEGIS_DOCKER_UPSTREAMS=8317:cli-proxy-api,8080:sub2api,3000:aiclient2api
   或优先纵向扩容。
 - 网关是安全中间层，不负责上游模型参数（如 model/api-key/超时）语义正确性。
 - 默认会写日志和审计文件到本地；是否包含正文取决于日志级别与策略配置。
-- 当 `AEGIS_LOG_LEVEL=debug` 且 `AEGIS_LOG_FULL_REQUEST_BODY=true` 时，请求体会完整打印（含 function/tool 输出原文），仅建议在受控环境短时开启。
+- 当 `AEGIS_LOG_LEVEL=debug` 且 `AEGIS_LOG_FULL_REQUEST_BODY=true` 时，DEBUG 日志会输出有界且凭据脱敏的 JSON 请求体；非 JSON 正文仍不输出原文。仅建议在受控环境短时开启。
 - 安全自动化：
   - 网关密钥保存在 `config/aegis_gateway.key`（首次启动自动生成，权限 `0600`）。查看：`cat config/aegis_gateway.key`。
   - `AEGIS_ENCRYPTION_KEY` 留空时自动生成 Fernet 加密密钥（持久化到 `config/aegis_fernet.key`，文件权限 `0600`）。脱敏映射使用 AES-128-CBC+HMAC 加密存储，不再使用 base64。

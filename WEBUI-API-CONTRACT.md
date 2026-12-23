@@ -1,9 +1,9 @@
 # AegisGate WebUI API 契约
 
 > 冻结基线：`main` / `71e6a754a96d6b613dd96e6f98a7c64b03e7438d`  
-> 现行状态：阶段 0–4 已合入 `main`。本文继续冻结配置来源、保存事务、Token 兼容、审计事件、敏感字段和状态真值表。  
+> 现行状态：阶段 0–4 已合入 `main`。本文是控制台 API 的现行契约，冻结配置来源、保存事务、Token 兼容、审计事件、敏感字段和状态真值表。  
 > 若实现与本文冲突，先改契约再改代码。操作说明见 `WEBUI-QUICKSTART.md`。  
-> 阶段 0 冻结时本文不改变运行时行为；后续实现已按本文落地。
+> §0、§1 保留冻结时的差异与旧计划校准；§2–§10 与 §11 描述现行行为。
 
 仓库根目录的 `docs/` 被 `.gitignore` 排除，因此契约文档放在仓库根目录，与 `WEBUI-QUICKSTART.md` 同一层。控制台文档页仍是允许名单，本文不会被 `/__ui__/api/docs` 自动发布。
 
@@ -118,7 +118,7 @@ POST /__ui__/api/config
 - 不允许通过 patch 写入未列入元数据的字段。
 - 未知 Boolean 字符串返回 `400 invalid_boolean`，不得再静默变成 `false`。
 
-`GET /__ui__/api/config/history` 与 `POST /__ui__/api/config/rollback` 已启用。阶段 0 若提前占位，必须返回稳定的 `feature_not_ready`，不得产生隐式历史或回滚行为；该占位约束在阶段 2 落地后结束。回滚强制具体 `If-Match`，并复用锁、来源冲突、reload 和 `degraded` 语义。
+`GET /__ui__/api/config/history` 与 `POST /__ui__/api/config/rollback` 已启用。回滚强制具体 `If-Match`，并复用锁、来源冲突、reload 和 `degraded` 语义。阶段 0 占位码 `feature_not_ready` 已退役，现行接口不再返回。
 
 ### 3.2 应用响应
 
@@ -158,9 +158,9 @@ POST /__ui__/api/config
 
 - `pending_restart` 只表示启动字段尚未进入当前进程，不得报成 `applied`。
 - `degraded` 不得触发普通成功提示，必须显示 `transaction_id`。
-- 阶段 0 默认不把单次配置事务失败提升为全局 `/ready` 失败。
+- 单次配置事务失败默认不提升为全局 `/ready` 失败。
 - 任何未列入上表的组合都视为契约违规。
-- 阶段 0 不把 journal、目录 fsync 和启动时 last-known-good 决策作为门禁。进程在替换后、reload 完成前崩溃时，下一次启动按磁盘 `.env` 与进程环境的既有启动规则加载。
+- 现行实现不把 journal、目录 fsync 和启动时 last-known-good 决策作为门禁。进程在替换后、reload 完成前崩溃时，下一次启动按磁盘 `.env` 与进程环境的既有启动规则加载。
 
 ### 3.4 错误码
 
@@ -177,7 +177,7 @@ POST /__ui__/api/config
 | `env_write_failed` | 500 | 写盘失败 |
 | `reload_failed` | 409 或 500 | 热更新失败且已恢复 |
 | `reload_degraded` | 503 | 热更新失败且恢复失败或未知 |
-| `feature_not_ready` | 404 或 501 | 阶段 0 占位码；阶段 2 接口启用后不再返回 |
+| `feature_not_ready` | 404 或 501 | 已退役的阶段 0 占位码；现行 history/rollback 不再返回 |
 
 ---
 
@@ -189,7 +189,7 @@ POST /__ui__/api/config
 | --- | --- | --- | --- |
 | 已声明敏感 | `postgres_dsn`、`request_hmac_secret` | 不回显原值；返回 `has_value` 与掩码 | 空串表示保持；非空表示替换 |
 | URL / DSN 可能含凭据 | `upstream_base_url`、`redis_url`、`semantic_service_url`、`postgres_dsn` | 去掉 userinfo，query value 掩码 | 掩码展示值不得回写；省略=保持，新值=替换，显式清除=清空 |
-| Token | Token 管理专用接口 | 阶段 0 列表仍可返回完整 token，作为兼容例外 | 新更新/删除走请求体 |
+| Token | Token 管理专用接口 | 列表仍可返回完整 token，作为兼容例外 | 新更新/删除走请求体 |
 | 观察数据 | bootstrap、overview、stats、Prometheus、Trace、通用错误、日志、审计 | 不得出现 Token 原值、Authorization、完整 DSN、请求/响应正文 | 不适用 |
 
 手工写入 `.env` 的旧 URL 也必须在读取时安全化。
@@ -216,18 +216,18 @@ POST /__ui__/api/config
 
 ## 5. Token 管理兼容
 
-| 端点 | 当前兼容行为 | 阶段 0 行为 |
+| 端点 | 当前行为 | 兼容说明 |
 | --- | --- | --- |
-| `GET /__ui__/api/tokens` | 返回当前列表，含完整 token | 增加资源 ETag；保留专用管理接口返回完整 token 的兼容例外；`no-store` |
-| `POST /__ui__/api/tokens` | 无 If-Match | 返回 ETag、审计事件和安全响应头；完整 token 只在创建响应中返回 |
-| `PATCH/DELETE /__ui__/api/tokens/{token}` | 旧客户端可能使用原始 Token 路径 | 暂保留兼容层；路径不得写入应用日志、Trace、Prometheus 或审计。弃用期限：后续独立迁移完成前保留，不在阶段 0 删除 |
-| 新版更新/删除 | 不存在 | `PATCH/DELETE /__ui__/api/tokens`，请求体携带目标 Token |
+| `GET /__ui__/api/tokens` | 返回当前列表，含完整 token；带资源 ETag 与 `no-store` | 专用管理接口返回完整 token，作为兼容例外 |
+| `POST /__ui__/api/tokens` | 无 If-Match；返回 ETag、审计事件和安全响应头 | 完整 token 只在创建响应中返回 |
+| `PATCH/DELETE /__ui__/api/tokens/{token}` | 旧客户端可能使用原始 Token 路径 | 暂保留兼容层；路径不得写入应用日志、Trace、Prometheus 或审计。后续独立迁移完成前保留 |
+| `PATCH/DELETE /__ui__/api/tokens` | 请求体携带目标 Token | 新更新/删除走这条路径，避免把 Token 放进 URL |
 
 约束：
 
 - 新接口必须留在 `/__ui__/api/` 下，继续走现有 UI session、CSRF 和网络限制。
 - 禁止把新接口放到 `/api/v2/tokens/...` 或其他非 `/__ui__/` 前缀。
-- 阶段 0 不引入持久化 `token_id`，不改 `gw_tokens.json` 键格式，不改 `AEGIS_DOCKER_UPSTREAMS` 按 Token 名注入的行为。
+- 现行契约不引入 `token_id` 存储迁移，不改 `gw_tokens.json` 键格式，不改 `AEGIS_DOCKER_UPSTREAMS` 按 Token 名注入的行为。
 - 审计只记录不可逆、带服务端密钥的 token 指纹、掩码、操作类型和资源摘要。
 
 ---
@@ -289,7 +289,7 @@ ui.restart.request
 
 - 保留现有 `ui_key_read` / `ui_key_rotated` 的 `sha256(key)[:16]`。网关密钥为高熵随机值，且该指纹已被现有审计使用。
 - 该例外不得扩展到配置 DSN、Redis URL、Token 或新建事件。
-- 阶段 0 不静默改写旧指纹格式。若后续改为 HMAC，必须提供对照期和查询兼容说明。
+- 现行契约不静默改写旧指纹格式。若后续改为 HMAC，必须提供对照期和查询兼容说明。
 
 审计失败策略继续遵守现有 `audit_failure_action`，不得因为增加 UI 展示而默认阻断所有业务请求。
 
@@ -297,22 +297,22 @@ ui.restart.request
 
 ## 7. ETag / If-Match 兼容矩阵
 
-| 资源 | GET ETag | 写操作 If-Match | 阶段 0 |
+| 资源 | GET ETag | 写操作 If-Match | 当前 |
 | --- | --- | --- | --- |
 | `/__ui__/api/config` | 有 | 有则校验，无则放行 | 保持；WebUI 始终携带 |
-| `/__ui__/api/config/validate` `/apply` | 不适用 | 强制具体值 | 新增 |
-| `/__ui__/api/config/rollback` | 不适用 | 强制具体值 | 阶段 2 启用 |
+| `/__ui__/api/config/validate` `/apply` | 不适用 | 强制具体值 | 已启用 |
+| `/__ui__/api/config/rollback` | 不适用 | 强制具体值 | 已启用 |
 | 规则 / 动作映射 / Compose / 精确值 | 有 | 有则校验，无则放行 | 保持 |
 | `/__ui__/api/request_redaction/settings` | 有 | 强制具体值 | 保持 |
-| `/__ui__/api/tokens` | 阶段 0 新增 | 阶段 0 不强制，避免打断旧客户端 | 新增 ETag，不强制 If-Match |
+| `/__ui__/api/tokens` | 有 | 不强制，避免打断旧客户端 | 已启用 ETag，不强制 If-Match |
 
 ---
 
 ## 8. Prometheus / Trace / 日志
 
-- Token 路径观测标签保持 `token_v1` / `token_v2`，阶段 0 和阶段 1 都不改名。
+- Token 路径观测标签保持 `token_v1` / `token_v2`，现行不改名。
 - 禁止 token、完整 URL、模型名、tenant 原值、`request_id`、规则 ID 和上游原始 error text 作为 label 或高基数 attribute。
-- 阶段 0.3 清除仍含原始 Token 的请求 path 日志和 UI Token 兼容路径日志。
+- 请求 path 日志和 UI Token 兼容路径日志不得再写入原始 Token。
 - 访问日志、反向代理、APM 必须能对 `/v1/__gw__/t/{token}`、`/v2/__gw__/t/{token}` 和 `/__ui__/api/tokens/{token}` 做路径脱敏。本仓库提供脱敏约定与回归测试；部署方的外部采集配置按该约定执行。
 
 建议脱敏形态：
@@ -325,7 +325,7 @@ ui.restart.request
 
 ---
 
-## 9. 阶段 0 已知限制
+## 9. 已知限制
 
 - 进程在 `.env` 原子替换之后、reload 完成之前崩溃时，没有 journal 可回放；下次启动按磁盘文件和进程环境加载。
 - Token 列表仍返回完整 token，供现有复制流程使用。
@@ -394,7 +394,7 @@ CAS/事务提交。应用失败返回 `rejected` 或 `degraded`，不能伪装�
 
 ---
 
-## 11. 后续阶段接口
+## 11. 已落地的后续阶段接口
 
 阶段 0 冻结时，下列接口在对应阶段出口前不得表现为可用。现行 `main` 上它们已经落地：
 
