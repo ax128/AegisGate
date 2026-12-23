@@ -4,6 +4,10 @@
 
 **Open-source security gateway for LLM API calls** — sits between your AI agents/apps and upstream LLM providers, enforcing security policies on both request and response sides.
 
+Document map: [Documentation](#documentation). Agent runbook: [SKILL.md](SKILL.md).
+
+**Start here:** `docker compose up -d --build`, then open `http://localhost:18080/__ui__/login`. Key constraints: single-process only; stock Compose is standalone; empty `AEGIS_V2_TARGET_ALLOWLIST` is fail-closed.
+
 ## What is AegisGate?
 
 AegisGate is a self-hosted, pipeline-based security proxy designed to protect LLM API traffic. Point your application's `baseUrl` at the gateway, and it automatically applies PII redaction, prompt injection detection, dangerous command blocking, and output sanitization before forwarding to the real upstream model.
@@ -903,7 +907,7 @@ The semantic service should return a JSON object:
 | Document | Language | Contents |
 |----------|----------|----------|
 | [README_zh.md](README_zh.md) | ZH | Chinese reference. Deeper than this file on Docker deployment, the local launcher and token administration |
-| [WEBUI-QUICKSTART.md](WEBUI-QUICKSTART.md) | ZH | Admin console: login, CSRF/ETag API contract, overview, config center, config history, rules workbench, request-redaction panel, audit workbench, which settings need a restart |
+| [WEBUI-QUICKSTART.md](WEBUI-QUICKSTART.md) | ZH | Admin console: login, CSRF/ETag usage, overview, config center, config history, rules workbench, request-redaction panel, audit workbench, which settings need a restart |
 | [WEBUI-API-CONTRACT.md](WEBUI-API-CONTRACT.md) | ZH | Console API contract: config source precedence, save transaction, Token compatibility, audit events, sensitive-field matrix |
 | [WEBUI-ROLE-EVALUATION.md](WEBUI-ROLE-EVALUATION.md) | ZH | Read-only role evaluation; full RBAC is not implemented |
 | [UPSTREAM-QUICKSTART.md](UPSTREAM-QUICKSTART.md) | ZH | Connecting CLIProxyAPI / Sub2API / AIClient-2-API, port routing vs Docker service mapping |
